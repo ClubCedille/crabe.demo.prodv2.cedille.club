@@ -79,12 +79,14 @@ team:
         -
             name: 'Olivier Larocque'
             role: Membre
+            thumbnail: olivier-larocque.jpg
         -
             name: 'Christophe Leroux'
             role: 'Chargé de projets mécaniques'
         -
             name: 'Charles Lesage'
             role: Membre
+            thumbnail: charles-lesage.jpg
         -
             name: 'Franklin Minville'
             role: 'Chargé de projets mécaniques'

@@ -1,5 +1,7 @@
 # Site web du C.R.A.B.E.
 
+[![Argo CD status](https://argocd.etsmtl.club/api/badge?name=crabeweb-grav&showAppName=true)](https://argocd.etsmtl.club/applications/crabeweb-grav)
+
 Le site web du C.R.A.B.E. représente le club étudiant de vélo de l'École de technologie supérieure. Il utilise le CMS Grav pour gérer le contenu et les pages. Il remplace le système WordPress utilisé pour l'ancien site du C.R.A.B.E.
 
 ## Préréquis

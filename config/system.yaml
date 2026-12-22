@@ -15,7 +15,9 @@ http_x_forwarded:
   port: true
   ip: true
 languages:
-  supported: null
+  supported:
+    - fr
+    - en
   default_lang: null
   include_default_lang: true
   include_default_lang_file_extension: true
@@ -163,6 +165,7 @@ debugger:
   enabled: false
   provider: clockwork
   censored: false
+  token: null
   shutdown:
     close_connection: true
   twig: true
@@ -174,6 +177,8 @@ images:
   debug: false
   auto_fix_orientation: true
   seofriendly: false
+  url_actions: false
+  max_pixels: 25000000
   cls:
     auto_sizes: false
     aspect_ratio: false

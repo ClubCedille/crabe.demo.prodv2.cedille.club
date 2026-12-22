@@ -20,7 +20,7 @@ languages:
   supported:
     - fr
     - en
-  default_lang: null
+  default_lang: en
   include_default_lang: true
   include_default_lang_file_extension: true
   translations: true

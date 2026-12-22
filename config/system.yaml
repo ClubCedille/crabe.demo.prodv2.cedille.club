@@ -130,8 +130,6 @@ twig:
   debug: true
   auto_reload: true
   autoescape: true
-  undefined_functions: true
-  undefined_filters: true
   safe_functions: {  }
   safe_filters: {  }
   umask_fix: false
@@ -241,5 +239,5 @@ flex:
       lifetime: 600
 strict_mode:
   yaml_compat: false
-  twig_compat: false
+  twig2_compat: false
   blueprint_compat: false

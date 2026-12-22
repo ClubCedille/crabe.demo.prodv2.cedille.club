@@ -58,13 +58,31 @@ class TokenStorage implements StorageInterface
         $file = $this->getFile($credential);
         $tokens = (array)$file->content();
 
-        if (!isset($tokens[$persistentToken]) || $tokens[$persistentToken] < time() + $this->timeout) {
+        $entry = $tokens[$persistentToken] ?? null;
+        if (!is_array($entry) || !$entry) {
             return self::TRIPLET_NOT_FOUND;
         }
 
-        $stored = key($tokens[$persistentToken]);
-        if ($stored !== $token) {
+        // The entry is stored as [hashedToken => storedTimestamp]. Reject the triplet once it is older than the
+        // configured timeout. The previous check compared the whole array against a scalar, which PHP always treats
+        // as "array is greater", so the expiry branch was dead and tokens never expired server-side.
+        $storedTime = (int)current($entry);
+        if ($this->timeout > 0 && $storedTime + $this->timeout < time()) {
+            return self::TRIPLET_NOT_FOUND;
+        }
+
+        $stored = (string)key($entry);
+        if (!hash_equals($stored, $token)) {
             return self::TRIPLET_INVALID;
+        }
+
+        // The triplet was issued to an account which has since been deleted and created again under the same
+        // username: the cookie belongs to the old account. Triplets stored before this check have no `created`.
+        if (array_key_exists('created', $entry)) {
+            $created = $this->accountCreated((string)$credential);
+            if ($created > 0 && $created !== (int)$entry['created']) {
+                return self::TRIPLET_NOT_FOUND;
+            }
         }
 
         return self::TRIPLET_FOUND;
@@ -88,8 +106,9 @@ class TokenStorage implements StorageInterface
         $file = $this->getFile($credential);
         $tokens = (array)$file->content();
 
-        // Update token
-        $tokens[$persistentToken] = [$token => time()];
+        // Update token, with the time the account was created, so a cookie can't sign in to an account that
+        // was deleted and created again under the same username.
+        $tokens[$persistentToken] = [$token => time(), 'created' => $this->accountCreated((string)$credential)];
 
         $file->save($tokens);
     }
@@ -132,7 +151,7 @@ class TokenStorage implements StorageInterface
             if ($tokens) {
                 $file->save($tokens);
             } else {
-                $file->delete();
+                $this->deleteFile($file);
             }
         }
     }
@@ -145,10 +164,23 @@ class TokenStorage implements StorageInterface
      */
     public function cleanAllTriplets($credential)
     {
-        $file = $this->getFile($credential);
+        $this->deleteFile($this->getFile($credential));
+    }
+
+    /**
+     * delete() leaves the triplets in memory: a cookie issued later in the same
+     * request (endOtherSessions() keeping your own) would save them back.
+     *
+     * @param CompiledYamlFile $file
+     * @return void
+     */
+    private function deleteFile(CompiledYamlFile $file): void
+    {
         if ($file->exists()) {
             $file->delete();
         }
+        // Drop the cached copy too, or a cookie issued later in this request saves the deleted triplets back.
+        $file->free();
     }
 
     /**
@@ -158,6 +190,25 @@ class TokenStorage implements StorageInterface
     {
         if (is_dir($this->path)) {
             Folder::delete($this->path, false);
+        }
+    }
+
+    /**
+     * The `created` time of the account of this username, 0 when there is no account or it has none (accounts made by
+     * registration or the CLI may not).
+     *
+     * @param string $credential
+     * @return int
+     */
+    protected function accountCreated(string $credential): int
+    {
+        try {
+            $accounts = Grav::instance()['accounts'] ?? null;
+            $account = $accounts ? $accounts->load($credential) : null;
+
+            return $account && $account->exists() ? (int)$account->get('created', 0) : 0;
+        } catch (\Throwable $e) {
+            return 0;
         }
     }
 

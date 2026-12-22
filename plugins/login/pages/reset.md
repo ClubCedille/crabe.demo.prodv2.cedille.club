@@ -16,6 +16,7 @@ form:
         - name: password
           type: password
           id: password
+          label: PLUGIN_LOGIN.PASSWORD
           placeholder: PLUGIN_LOGIN.PASSWORD
           autofocus: true
           validate:
@@ -25,11 +26,8 @@ form:
 
         - name: token
           type: hidden
-
-process:
-    twig: true
 ---
 
-# Password Reset
+# [translate=PLUGIN_LOGIN.RESET_PAGE_HEADING /]
 
-### Username: {{uri.param('user')}}
+## [translate=PLUGIN_LOGIN.USERNAME /]: [uri param="user" /]

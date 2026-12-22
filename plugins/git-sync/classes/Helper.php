@@ -76,6 +76,20 @@ class Helper
     }
 
     /**
+     * Whether `-c credential.helper=` clears the configured helpers. Git 2.9.0 added that;
+     * older versions either reject the empty value (1.x) or ignore it and still run the helpers.
+     *
+     * @param string|bool|null $version installed git version, looked up when not given
+     * @return bool
+     */
+    public static function canResetCredentialHelper($version = null)
+    {
+        $version = $version ?? static::isGitInstalled(true);
+
+        return is_string($version) && version_compare($version, '2.9.0', '>=');
+    }
+
+    /**
      * @param bool $override
      * @return string
      */
@@ -103,6 +117,19 @@ class Helper
         }
 
         return str_replace('://', "://{$user}{$password}@", $repository);
+    }
+
+    /**
+     * Whether a repository URL carries a password in its user info.
+     *
+     * @param string $url
+     * @return bool
+     */
+    public static function hasEmbeddedPassword($url)
+    {
+        $password = parse_url((string) $url, PHP_URL_PASS);
+
+        return is_string($password) && $password !== '';
     }
 
     /**
@@ -177,7 +204,13 @@ class Helper
     public static function preventReadablePassword($str, $password)
     {
         $encoded = urlencode(self::decrypt($password));
+        if ($encoded !== '') {
+            $str = str_replace($encoded, '{password}', $str);
+        }
 
-        return str_replace($encoded, '{password}', $str);
+        // Mask any password sitting in a URL as well, not only the stored one.
+        // The connection test runs with credentials that have not been saved
+        // yet, so with logging on they reached the log in cleartext.
+        return preg_replace('#(://[^/\s:@"\']*):[^/\s@"\']+@#', '$1:{password}@', $str) ?? $str;
     }
 }

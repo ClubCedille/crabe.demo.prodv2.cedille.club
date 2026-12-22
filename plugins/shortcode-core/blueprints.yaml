@@ -1,0 +1,193 @@
+name: Shortcode Core
+slug: shortcode-core
+type: plugin
+version: 6.2.12
+description: "This plugin provides the core functionality for shortcode plugins"
+icon: code
+author:
+  name: Team Grav
+  email: devs@getgrav.org
+  url: http://getgrav.org
+homepage: https://github.com/getgrav/grav-plugin-shortcode-core
+demo: http://learn.getgrav.org
+keywords: gui, plugin, tabs, twig
+bugs: https://github.com/getgrav/grav-plugin-shortcode-core/issues
+license: MIT
+
+compatibility:
+  grav: ['1.7', '2.0']
+
+dependencies:
+    - { name: grav, version: '>=1.7.32' }
+
+form:
+  validation: strict
+  fields:
+    shortcode_tabs:
+      type: tabs
+      active: 1
+
+      fields:
+        options:
+          type: tab
+          title: PLUGIN_SHORTCODE_CORE.TAB_OPTIONS
+
+          fields:
+            enabled:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.PLUGIN_ENABLED
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            active:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.ACTIVE
+              help: PLUGIN_SHORTCODE_CORE.ACTIVE_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            active_admin:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.ACTIVE_ADMIN
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            admin_pages_only:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.ADMIN_PAGES_ONLY
+              help: PLUGIN_SHORTCODE_CORE.ADMIN_PAGES_ONLY_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            parser:
+              type: select
+              size: medium
+              classes: fancy
+              label: PLUGIN_SHORTCODE_CORE.PARSER
+              help: PLUGIN_SHORTCODE_CORE.PARSER_HELP
+              options:
+                  stack: StackParser
+                  regular: RegularParser
+                  regex: RegexParser
+                  wordpress: WordpressParser
+
+            custom_shortcodes:
+              type: text
+              label: PLUGIN_SHORTCODE_CORE.CUSTOM_SHORTCODES
+              help: PLUGIN_SHORTCODE_CORE.CUSTOM_SHORTCODES_HELP
+              placeholder: '/user/custom/shortcodes'
+              size: large
+
+            exclude_default_shortcodes:
+              type: array
+              label: PLUGIN_SHORTCODE_CORE.EXCLUDE_DEFAULT_SHORTCODES
+              help: PLUGIN_SHORTCODE_CORE.EXCLUDE_DEFAULT_SHORTCODES_HELP
+              value_only: true
+              placeholder_value: 'fa'
+
+            css.notice_enabled:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.CSS_NOTICE_ENABLED
+              help: PLUGIN_SHORTCODE_CORE.CSS_NOTICE_ENABLED_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            css.mark_enabled:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.CSS_MARK_ENABLED
+              help: PLUGIN_SHORTCODE_CORE.CSS_MARK_ENABLED_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            fontawesome.load:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.FONTAWESOME_LOAD
+              help: PLUGIN_SHORTCODE_CORE.FONTAWESOME_LOAD_HELP
+              highlight: 1
+              default: 1
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+            fontawesome.url:
+              type: text
+              label: PLUGIN_SHORTCODE_CORE.FONTAWESOME_URL
+              help: PLUGIN_SHORTCODE_CORE.FONTAWESOME_URL_HELP
+              size: large
+
+            fontawesome.v5:
+              type: toggle
+              label: PLUGIN_SHORTCODE_CORE.FONTAWESOME_V5
+              help: PLUGIN_SHORTCODE_CORE.FONTAWESOME_V5_HELP
+              highlight: 0
+              default: 0
+              options:
+                1: PLUGIN_ADMIN.ENABLED
+                0: PLUGIN_ADMIN.DISABLED
+              validate:
+                type: bool
+
+        builder:
+          type: tab
+          title: PLUGIN_SHORTCODE_CORE.TAB_BUILDER
+
+          fields:
+            shortcodes_intro:
+              type: spacer
+              title: PLUGIN_SHORTCODE_CORE.BUILDER_INTRO
+
+            shortcodes:
+              type: list
+              label: PLUGIN_SHORTCODE_CORE.BUILDER_SHORTCODES
+              help: PLUGIN_SHORTCODE_CORE.BUILDER_SHORTCODES_HELP
+              style: vertical
+              collapsed: true
+              btnLabel: PLUGIN_SHORTCODE_CORE.BUILDER_ADD_SHORTCODE
+              fields:
+                .name:
+                  type: text
+                  label: PLUGIN_SHORTCODE_CORE.BUILDER_TAG
+                  help: PLUGIN_SHORTCODE_CORE.BUILDER_TAG_HELP
+                  placeholder: callout
+                .template:
+                  type: text
+                  label: PLUGIN_SHORTCODE_CORE.BUILDER_TEMPLATE
+                  help: PLUGIN_SHORTCODE_CORE.BUILDER_TEMPLATE_HELP
+                  placeholder: 'shortcodes/callout.html.twig'
+                .output:
+                  type: textarea
+                  label: PLUGIN_SHORTCODE_CORE.BUILDER_OUTPUT
+                  help: PLUGIN_SHORTCODE_CORE.BUILDER_OUTPUT_HELP
+                  rows: 3

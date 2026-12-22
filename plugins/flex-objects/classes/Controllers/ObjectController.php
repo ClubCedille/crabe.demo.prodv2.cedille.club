@@ -58,6 +58,12 @@ class ObjectController extends AbstractController
     {
         $this->checkAuthorization('create');
 
+        // A create task makes a new object, it never edits one which is stored already.
+        $existing = $this->getObject();
+        if ($existing && $existing->exists()) {
+            throw new RuntimeException('Object already exists', 409);
+        }
+
         $form = $this->getForm();
         $callable = function (array $data, array $files, FlexObject $object) {
             if (method_exists($object, 'storeOriginal')) {
@@ -221,7 +227,8 @@ class ObjectController extends AbstractController
     {
         $this->checkAuthorization('delete');
 
-        $object = $this->getObject();
+        // Deleting from a translated page deletes the object in every language.
+        $object = $this->baseObject($this->getObject());
         if (!$object) {
             throw new RuntimeException('Not Found', 404);
         }
@@ -531,7 +538,8 @@ class ObjectController extends AbstractController
             ->withAttribute('storage_key', $object && $object->exists() ? $object->getStorageKey() : null)
             ->withAttribute('route', $route)
             ->withAttribute('forwarded', true)
-            ->withAttribute('object', $object);
+            // Media is shared across languages: the media tasks change the base object.
+            ->withAttribute('object', $this->baseObject($object));
 
         $controller = new MediaController();
         if ($this->user) {

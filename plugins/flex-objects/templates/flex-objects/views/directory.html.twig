@@ -1,7 +1,8 @@
 {# flex-objects/views/directory.html.twig #}
 
 {% set flex = grav.get('flex_objects') %}
-{% set directory = flex.directory(type) %}
+{# The type can come from page content, so only a directory the site may show gets this far. #}
+{% set directory = flex.isDirectoryViewable(type) ? flex.directory(type) : null %}
 
 {% if directory %}
     {% set layout = options.layout ?? 'default' %}
@@ -11,7 +12,13 @@
 
     {%- set title = options.title -%}
     {%- if title matches '/\{/' -%}
-        {%- set title = include(template_from_string(title, 'collection title template'))|trim -%}
+        {# The title comes from page frontmatter (page.header.flex.collection.title)
+           and is editor-controlled. Render it through evaluate_twig (the sandboxed
+           Twig::processString path) instead of template_from_string, which would
+           produce an unsandboxed sub-template and turn an editor-supplied title
+           into arbitrary server-side Twig. GHSA-623v-m3c4-3pw8. #}
+        {#- The sandbox can't read Flex objects, so the title gets plain values. #}
+        {%- set title = evaluate_twig(title, {directory: {type: type, title: directory.title, description: directory.description}, collection: {count: collection.count}})|trim -%}
     {%- endif -%}
     {% if title %}
         {% do page.title(title) %}

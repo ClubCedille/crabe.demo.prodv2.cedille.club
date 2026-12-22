@@ -30,13 +30,15 @@ forms:
     fields:
       2fa_instructions:
           type: display
+          label: false
           markdown: true
           content: PLUGIN_LOGIN.2FA_INSTRUCTIONS
       2fa_code:
           type: text
+          label: PLUGIN_LOGIN.2FA_VERIFICATION_CODE
           id: twofa-code
           autofocus: true
           placeholder: PLUGIN_LOGIN.2FA_CODE_INPUT
 ---
 
-# User Login
+# [translate=PLUGIN_LOGIN.LOGIN_PAGE_HEADING /]

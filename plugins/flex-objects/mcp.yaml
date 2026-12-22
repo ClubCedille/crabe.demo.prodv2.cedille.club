@@ -1,0 +1,356 @@
+# MCP tool manifest, read by the API plugin and served at GET /api/v1/mcp/tools so an
+# MCP server (grav-mcp, grav-plugin-mcp-server) can offer Flex directories to a
+# model. Format: grav-plugin-api README, "MCP tool manifests".
+#
+# Version 2 because create_object and update_object use `body`: the fields of a
+# Flex object come from each site's blueprints, so they cannot be declared here.
+# The `object` argument is sent verbatim as the request body, and a blueprint
+# field named `type` or `key` never collides with the path parameters. An API
+# plugin that predates version 2 skips this file with a warning instead of
+# serving a tool that would write a junk `object` field into every record.
+#
+# The CRUD tools carry no `permission`: the route enforces the directory's own
+# permission (for example api.contacts.read) at call time, and only it can know
+# which directory a call names. Built-in user-accounts and user-groups refuse
+# generic writes and are managed through their own tools.
+version: 2
+prefix: flex
+
+tools:
+  - name: list_directories
+    title: List Flex directories
+    description: >
+      List the enabled Flex Objects directories the caller may list, with each
+      directory's title, list columns, field types, searchable fields and
+      `storage` (`files` or `database`). Start
+      here to learn the `type` values every other flex tool takes. The built-in
+      pages, user-accounts and user-groups directories are not included; they
+      have dedicated tools.
+    method: GET
+    path: /flex-objects
+    permission: api.access
+
+  - name: get_directory
+    title: Get a Flex directory
+    description: >
+      Return one Flex directory's metadata: title, description, list columns
+      with their field types and option labels, edit and export configuration,
+      searchable fields, and `relations`: `forward` lists its relation fields
+      (the directory each points at) and `inverse` lists the relations of other
+      directories pointing at it, whose names list_related takes, and `trash`:
+      whether deleted objects go to a trash (`enabled`), for how many days
+      (`days`) and, for callers who may delete, how many entries it holds
+      (`count`), and `storage`: where its objects are kept (`type`: `files` or
+      `database`). A directory with translated content also has `translate`:
+      the `source` language of its base data and the translatable `fields`.
+      Use get_blueprint for the full field definitions.
+    method: GET
+    path: /flex-objects/{type}/metadata
+    permission: api.access
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+
+  - name: get_blueprint
+    title: Get a Flex directory blueprint
+    description: >
+      Return the form blueprint of a Flex directory: every field with its type,
+      label, options, default and validation rules. Read it before calling
+      create_object or update_object, since the `object` argument's keys are
+      these field names.
+    method: GET
+    path: /blueprints/flex-objects/{type}
+    permission: api.access
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+
+  - name: list_objects
+    title: List Flex objects
+    description: >
+      List the objects in a Flex directory with paging, full-text search, sorting
+      and filters. Each row carries `key` and the directory's
+      configured list columns (or every field when the directory configures
+      none), its display name in `__label`, and `__related`: for each relation
+      field, the key and label of the object (or objects) it points at. A
+      relation field filters by key, e.g. {"author": {"in": "tolkien,herbert"}}.
+      In a directory with translated content, `lang` lists, searches, filters
+      and sorts on that language's values (falling back to the source language
+      where a field isn't translated) and `untranslated` keeps the objects whose
+      translation into a language isn't complete. Use get_object for one
+      object with everything on it.
+    method: GET
+    path: /flex-objects/{type}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1, description: "Rows per page; defaults to the directory's admin list size" }
+        search: { type: string, description: "Full-text search over the directory's searchable fields" }
+        sort: { type: string, description: "Field to sort by; defaults to the directory's admin list order" }
+        order: { type: string, enum: [asc, desc] }
+        filters:
+          type: object
+          description: "Filters, field name to a value, a list of accepted values, or an object with eq, in, from, to or contains, e.g. {\"published\": true, \"year\": {\"from\": 1990}}"
+          additionalProperties: true
+        keys: { type: string, description: "Comma-separated object keys: only these objects" }
+        include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
+        lang: { type: string, description: "Language code, e.g. fr: the rows in that language (directories with translated content only)" }
+        untranslated: { type: string, description: "Language code: only objects whose translation into it isn't complete" }
+
+  - name: get_object
+    title: Get a Flex object
+    description: >
+      Return one Flex object with every stored field, plus `key`, a read-only
+      `__meta` block (type, key, storage key and path), its display name in
+      `__label` and, in `__related`, the key and label of every object its
+      relation fields point at. `include` adds those objects themselves. In a
+      directory with translated content, `lang` returns the object in that
+      language, and `__meta` gives its `language`, the `source_language`, the
+      `translatable` fields and the status of each translation.
+    method: GET
+    path: /flex-objects/{type}/{key}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        include: { type: string, description: "Comma-separated relation fields whose objects come along in `__related`, e.g. author,genres" }
+        lang: { type: string, description: "Language code, e.g. fr: the object in that language (directories with translated content only)" }
+
+  - name: list_related
+    title: List related Flex objects
+    description: >
+      List the objects one relation of an object leads to, as the related
+      directory's own list (same columns, paging, search, sorting and filters).
+      `name` is a relation field of the object (forward: the objects it points
+      at, in stored order) or the name of a relation pointing at it from another
+      directory (inverse, e.g. an author's `books`), as get_directory lists
+      under `relations`.
+    method: GET
+    path: /flex-objects/{type}/{key}/related/{name}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type of the object, e.g. authors" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        name: { type: string, description: "Relation name: a relation field, or an inverse relation from get_directory" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1 }
+        search: { type: string }
+        sort: { type: string }
+        order: { type: string, enum: [asc, desc] }
+        filters:
+          type: object
+          description: "Filters on the related directory's fields, as for list_objects"
+          additionalProperties: true
+
+  - name: get_references
+    title: Get what deleting a Flex object would change
+    description: >
+      Say what deleting an object would do to the objects that point at it,
+      without deleting anything: `blocked` when a relation with
+      `on_delete: restrict` still has objects pointing at it, the number of
+      other objects the delete would change (`writes`), and per relation its
+      `on_delete` (restrict blocks, nullify clears the field, cascade deletes
+      them too), a count and the first few objects. Use it to explain or
+      prepare a delete.
+    method: GET
+    path: /flex-objects/{type}/{key}/references
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. authors" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+
+  - name: create_object
+    title: Create a Flex object
+    description: >
+      Create an object in a Flex directory from the fields in `object`. The
+      field names and validation rules are the directory blueprint's
+      (get_blueprint); the object's key is assigned by the directory's storage
+      and returned in the result. Fails with a validation error when a required
+      field is missing or a value does not validate.
+    method: POST
+    path: /flex-objects/{type}
+    body: object
+    input:
+      type: object
+      required: [type, object]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        object:
+          type: object
+          description: "The object's fields, named per the directory blueprint"
+          additionalProperties: true
+
+  - name: update_object
+    title: Update a Flex object
+    description: >
+      Change one or more fields of a Flex object. Only the fields sent in
+      `object` are changed; a null value removes that field. Field names and
+      validation rules are the directory blueprint's (get_blueprint). Returns the
+      whole object after the update. With `lang` (a language other than the
+      source), the translatable fields in `object` are written into that
+      language's translation, an empty value removes one, and shared fields
+      sent anyway are left alone and listed in `ignored`.
+    method: PATCH
+    path: /flex-objects/{type}/{key}
+    body: object
+    query: [lang]
+    input:
+      type: object
+      required: [type, key, object]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        object:
+          type: object
+          description: "The fields to change, named per the directory blueprint; null removes a field"
+          additionalProperties: true
+        lang: { type: string, description: "Language code, e.g. fr: write the translation into this language instead of the base data" }
+
+  - name: delete_object
+    title: Delete a Flex object
+    description: >
+      Delete a Flex object and the media stored with it. Returns nothing on
+      success. Relations decide what else happens: objects pointing at it are
+      cleared or deleted with it, and when some still block the delete it fails
+      with a 409 listing them (get_references says so beforehand). When the
+      directory has trash enabled (get_directory says so under `trash`), the
+      object and everything deleted with it go to the trash instead of being
+      removed for good: list_trash finds the entry, newest first, and
+      restore_trash brings it back.
+    method: DELETE
+    path: /flex-objects/{type}/{key}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+
+  - name: batch_objects
+    title: Update or delete several Flex objects
+    description: >
+      Apply one action to up to 500 objects of a Flex directory. `update` sets
+      the fields in `data` on every listed object; `delete` removes them. Each
+      key is handled on its own, so the result lists every key with `ok` and an
+      `error` for the ones that failed, plus totals. With `lang`, an update
+      writes the translatable fields in `data` into that language's
+      translations, as update_object does.
+    method: POST
+    path: /flex-objects/{type}/batch
+    query: [lang]
+    annotations: { destructive: true }
+    input:
+      type: object
+      required: [type, action, keys]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        action: { type: string, enum: [update, delete] }
+        keys:
+          type: array
+          description: "Object keys, as returned by list_objects"
+          items: { type: string }
+        data:
+          type: object
+          description: "For update: the fields to set, named per the directory blueprint"
+          additionalProperties: true
+        lang: { type: string, description: "Language code, e.g. fr: for update, write into this language's translations" }
+
+  - name: list_trash
+    title: List the trash of a Flex directory
+    description: >
+      List the entries in the trash of a Flex directory, newest first, with
+      paging and a search over their label or key. Each entry has its `id`,
+      the deleted object's `key` and `label`, when and by whom it was deleted,
+      and its `batch`: the objects deleted in the same action (a delete that
+      cascaded) share one batch, with `batch_size` entries and `batch_root`
+      naming the object the person actually deleted (null when the caller may
+      not list that object's directory). `meta.trash` gives the
+      directory's retention in days and the number of entries. Only
+      directories with trash enabled keep entries; the caller needs the delete
+      permission on the directory.
+    method: GET
+    path: /flex-objects/{type}/trash
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        page: { type: integer, minimum: 1, default: 1 }
+        per_page: { type: integer, minimum: 1 }
+        search: { type: string, description: "Matches the entry's label or key" }
+
+  - name: restore_trash
+    title: Restore a Flex object from the trash
+    description: >
+      Bring a deleted object back from the trash, as it was when it was
+      deleted. By default the whole batch comes back with it: the objects that
+      were deleted along with it, and the references that the delete cleared
+      in other objects are set again when those fields are still empty. With
+      scope `entry` only this entry is restored. The result lists what was
+      `restored`, what was `relinked`, what was `skipped` (with a reason, such
+      as the field having a new value) and any relation keys that point at
+      objects that no longer exist (`dangling`). `failed` lists media or
+      re-links that could not be written; their entry stays in the trash and
+      restoring it again finishes the job. Fails with a 409 when an
+      object with the same key exists again (`flex_trash_conflict`); nothing
+      is restored then. `id` is an entry's id from list_trash.
+    method: POST
+    path: /flex-objects/{type}/trash/{id}/restore
+    input:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        id: { type: string, description: "Trash entry id, as returned by list_trash" }
+        scope: { type: string, enum: [batch, entry], default: batch, description: "batch restores everything deleted in the same action; entry restores only this object" }
+
+  - name: list_media
+    title: List a Flex object's media
+    description: >
+      List the media files stored with a Flex object: name, type, size and
+      image dimensions. Only folder-stored directories keep per-object media;
+      a directory stored as a single file answers with an error saying so.
+    method: GET
+    path: /flex-objects/{type}/{key}/media
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+
+  - name: delete_media
+    title: Delete a Flex object's media file
+    description: >
+      Delete one media file stored with a Flex object, together with its
+      metadata sidecar. Returns nothing on success. Uploading media is not
+      available as a tool; it needs a multipart request.
+    method: DELETE
+    path: /flex-objects/{type}/{key}/media/{filename}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. contacts" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        filename: { type: string, description: "File name as listed by list_media" }
+
+  - name: remove_translation
+    title: Remove a translation of a Flex object
+    description: >
+      Remove every translated value an object holds for one language, so that
+      language falls back to the source language again. The base data and the
+      other languages stay as they are. Fails with a validation error for the
+      source language, and for a directory without translated content. Returns
+      the status of each translation afterwards.
+    method: DELETE
+    path: /flex-objects/{type}/{key}/translations/{lang}
+    input:
+      type: object
+      properties:
+        type: { type: string, description: "Directory type, e.g. books" }
+        key: { type: string, description: "Object key, as returned by list_objects" }
+        lang: { type: string, description: "Language code of the translation to remove, e.g. fr" }

@@ -6,6 +6,7 @@ use Composer\Autoload\ClassLoader;
 use DateTime;
 use Doctrine\Common\Cache\Cache;
 use Exception;
+use Grav\Common\Data\Data;
 use Grav\Common\Data\ValidationException;
 use Grav\Common\Filesystem\Folder;
 use Grav\Common\Page\Interfaces\PageInterface;
@@ -30,6 +31,7 @@ use RocketTheme\Toolbox\File\JsonFile;
 use RocketTheme\Toolbox\File\YamlFile;
 use RocketTheme\Toolbox\File\File;
 use RocketTheme\Toolbox\Event\Event;
+use Thunder\Shortcode\Shortcode\ShortcodeInterface;
 use RuntimeException;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Twig\Extension\CoreExtension;
@@ -55,8 +57,14 @@ class FormPlugin extends Plugin
     protected $form;
     /** @var array[]|FormInterface[] */
     protected $forms = [];
+    /** @var string|null The cache id the forms were last saved under */
+    protected $forms_cache_id;
     /** @var FormInterface[] */
     protected $active_forms = [];
+    /** @var list<PageInterface> pages whose [form] placeholders wait for Twig to be ready */
+    protected $pending_form_shortcodes = [];
+    /** @var bool */
+    protected $twig_site_ready = false;
     /** @var array */
     protected $json_response = [];
 
@@ -82,7 +90,40 @@ class FormPlugin extends Plugin
             'onPluginsInitialized' => ['onPluginsInitialized', 0],
             'onTwigExtensions' => ['onTwigExtensions', 0],
             'onTwigTemplatePaths' => ['onTwigTemplatePaths', 0],
+            // Register the `form` page template unconditionally. This must NOT be
+            // gated behind isAdmin(): under Admin Next the admin context (the API
+            // plugin's AdminProxy) isn't established until route dispatch, long
+            // after onPluginsInitialized runs — so an isAdmin() check here would be
+            // false and the template would never appear in the page-type list.
+            // The handler is context-free (just registers a type), so it is safe
+            // to subscribe in every context; the event only fires from getTypes().
+            'onGetPageTemplates' => ['onGetPageTemplates', 0],
+            'onBuildTwigSandboxPolicy' => ['onBuildTwigSandboxPolicy', 0],
         ];
+    }
+
+    /**
+     * Allow the Form object's safe, read-only value accessors under the Twig
+     * content sandbox.
+     *
+     * Form `process.redirect` and `process.message` strings are rendered with
+     * the sandboxed Twig::processString(), and a form's front matter is
+     * editor-reachable (expert mode), so the sandbox must stay on. But a
+     * redirect like `?x={{ form.value.email }}` needs to read the submitted
+     * values, and `Form` is not a class the base sandbox allow-lists, so the
+     * expression was throwing and soft-failing to the raw string (#4207,
+     * regression from the content-sandbox hardening). We register only the
+     * value getters — the data the submitter already controls — not the whole
+     * object.
+     *
+     * @param Event $event
+     * @return void
+     */
+    public function onBuildTwigSandboxPolicy(Event $event): void
+    {
+        $methods = $event['methods'];
+        $methods[] = ['class' => Form::class, 'methods' => 'value, getValue, getValues, data'];
+        $event['methods'] = $methods;
     }
 
     /**
@@ -132,7 +173,6 @@ class FormPlugin extends Plugin
         if ($this->isAdmin()) {
             $this->enable([
                 'onPageInitialized' => ['onPageInitialized', 0],
-                'onGetPageTemplates' => ['onGetPageTemplates', 0],
             ]);
             return;
         }
@@ -145,6 +185,7 @@ class FormPlugin extends Plugin
         }
 
         $this->processBasicCaptchaImage($uri);
+        $this->processCapRoutes($uri);
 
         $this->enable([
             'onPageProcessed' => ['onPageProcessed', 0],
@@ -152,11 +193,165 @@ class FormPlugin extends Plugin
             'onPageInitialized' => ['onPageInitialized', 0],
             'onTwigInitialized' => ['onTwigInitialized', 0],
             'onTwigPageVariables' => ['onTwigVariables', 0],
-            'onTwigSiteVariables' => ['onTwigVariables', 0],
+            'onTwigSiteVariables' => [['onTwigVariables', 0], ['renderPendingFormShortcodes', -1000]],
             'onFormValidationProcessed' => ['onFormValidationProcessed', 0],
+            'onShortcodeHandlers' => ['onShortcodeHandlers', 0],
+            'onPageContent' => ['renderFormShortcodes', 0],
         ]);
 
 
+    }
+
+    /**
+     * The `[form]` shortcode (Shortcode Core): `[form /]` for the page's own form,
+     * `[form name="contact" /]` (or `[form]contact[/form]`) for a named one, and
+     * `route="/forms/contact"` for a form defined on another page. `class` wraps
+     * the form in a box with those classes.
+     *
+     * Page content is cached, and a form can't be: it carries the visitor's
+     * session nonce, and its fields, captcha and XHR submit add their own
+     * JavaScript and CSS. So the shortcode only leaves a placeholder in the
+     * content, and renderFormShortcodes() puts the live form in its place on
+     * every request, after the content has come out of the cache.
+     */
+    public function onShortcodeHandlers(Event $event): void
+    {
+        $this->grav['shortcode']->getHandlers()->add('form', static function (ShortcodeInterface $sc) {
+            // The name can also be given as `form`, or between the tags:
+            // [form]contact[/form], the same as the Forms Pro shortcode.
+            $name = (string) ($sc->getParameter('name') ?? $sc->getParameter('form') ?? strip_tags((string) $sc->getContent()));
+            $args = array_filter([
+                'name' => trim($name),
+                'route' => trim((string) $sc->getParameter('route', '')),
+                'class' => trim((string) preg_replace('/[^A-Za-z0-9_\- ]/', '', (string) $sc->getParameter('class', ''))),
+            ], static fn ($value) => $value !== '');
+
+            return '<!--grav-form:' . base64_encode((string) json_encode($args)) . '-->';
+        });
+    }
+
+    /**
+     * Replace the `[form]` placeholders in a page's content with the live forms.
+     *
+     * `onPageContent` fires after the page-content cache is read or written, so
+     * this changes the copy for this request only. When something reads the
+     * content before Twig has its site variables, the page waits for
+     * renderPendingFormShortcodes().
+     */
+    public function renderFormShortcodes(Event $event): void
+    {
+        $page = $event['page'] ?? null;
+        if (!$page instanceof PageInterface || !method_exists($page, 'getRawContent') || !method_exists($page, 'setRawContent')) {
+            return;
+        }
+        if (!str_contains((string) $page->getRawContent(), '<!--grav-form:')) {
+            return;
+        }
+
+        if (!$this->twig_site_ready) {
+            $this->pending_form_shortcodes[] = $page;
+
+            return;
+        }
+
+        $this->replaceFormShortcodes($page);
+    }
+
+    public function renderPendingFormShortcodes(): void
+    {
+        $this->twig_site_ready = true;
+        $pending = $this->pending_form_shortcodes;
+        $this->pending_form_shortcodes = [];
+        foreach ($pending as $page) {
+            $this->replaceFormShortcodes($page);
+        }
+    }
+
+    protected function replaceFormShortcodes(PageInterface $page): void
+    {
+        $html = (string) $page->getRawContent();
+        $twig = $this->grav['twig'];
+
+        // Standard shortcodes run after Markdown, so one on its own line comes
+        // wrapped in a paragraph, which can't hold a form.
+        $replaced = preg_replace_callback(
+            '~(<p>\s*)?<!--grav-form:([A-Za-z0-9+/=]*)-->(\s*</p>)?~',
+            function (array $match) use ($page, $twig): string {
+                $args = json_decode((string) base64_decode($match[2], true), true);
+                $form = $this->formForShortcode(is_array($args) ? $args : [], $page);
+                $html = $form ? $twig->processTemplate('forms/form.html.twig', ['form' => $form, 'page' => $page]) : '';
+                $class = is_array($args) && is_string($args['class'] ?? null) ? $args['class'] : '';
+                if ($html !== '' && $class !== '') {
+                    $html = '<div class="' . htmlspecialchars($class, ENT_QUOTES) . '">' . $html . '</div>';
+                }
+
+                $open = $match[1] ?? '';
+                $close = $match[3] ?? '';
+                if ($open !== '' && $close !== '') {
+                    return $html;
+                }
+
+                return $open . $html . $close;
+            },
+            $html
+        );
+
+        if (is_string($replaced) && $replaced !== $html) {
+            $page->setRawContent($replaced);
+        }
+    }
+
+    /**
+     * The form a `[form]` shortcode names: with a route, that page's form;
+     * otherwise the page's own form (by name, or its first one), then a form of
+     * that name on any page the visitor may open.
+     *
+     * @param array<string, mixed> $args
+     */
+    protected function formForShortcode(array $args, PageInterface $page): ?FormInterface
+    {
+        $name = is_string($args['name'] ?? null) ? $args['name'] : '';
+        $route = is_string($args['route'] ?? null) ? $args['route'] : '';
+
+        if ($route !== '') {
+            $target = $this->grav['pages']->find($route);
+            if (!$target instanceof PageInterface || !$this->isPageAccessible($target)) {
+                return null;
+            }
+
+            return $this->submittedForm($this->getForm(['name' => $name, 'route' => $target->route()]));
+        }
+
+        $form = $this->getForm(['name' => $name, 'route' => $page->route()]);
+        if ($form === null && $name !== '') {
+            $form = $this->getForm($name);
+        }
+
+        return $this->submittedForm($form);
+    }
+
+    /**
+     * The form that was just submitted, when it is the one a `[form]` shortcode
+     * shows. getForm() hands back the page's own copy, which knows nothing of
+     * the submission, so without this the success message and the errors of a
+     * submitted shortcode form were never shown.
+     */
+    protected function submittedForm(?FormInterface $form): ?FormInterface
+    {
+        /** @var Forms $forms */
+        $forms = $this->grav['forms'];
+        $active = $forms->getActiveForm();
+        if (!$form || !$active || $active === $form || $active->getName() !== $form->getName()) {
+            return $form;
+        }
+
+        try {
+            $samePage = $active->getPage()->route() === $form->getPage()->route();
+        } catch (\Throwable $e) {
+            $samePage = false;
+        }
+
+        return $samePage ? $active : $form;
     }
 
     /**
@@ -219,6 +414,13 @@ class FormPlugin extends Plugin
     public function onPagesInitialized(): void
     {
         $this->loadCachedForms();
+
+        // A pages rebuild fires onPageProcessed, and so saves the forms, before it sets its final cache
+        // id. Save them again under that id, or the next request misses them and forms from other pages,
+        // such as a signup form included in the footer, are unknown until the cache is cleared again.
+        if ($this->forms && $this->forms_cache_id !== null && $this->forms_cache_id !== $this->getFormCacheId()) {
+            $this->saveCachedForms();
+        }
     }
 
     /**
@@ -343,7 +545,8 @@ class FormPlugin extends Plugin
                     $formParam = $form->get('uniqueid_param', 'fid');
                     $uniqueId = $route->getGravParam($formParam);
 
-                    if ($uniqueId && preg_match('/[a-z\d]+/', $uniqueId)) {
+                    // A NUL byte would reach the form flash path (PHP 8.6 throws a ValueError), so treat it as no id.
+                    if ($uniqueId && preg_match('/[a-z\d]+/', (string) $uniqueId) && strpos((string) $uniqueId, "\0") === false) {
                         // URL contains unique id, initialize the current form.
                         $form->setUniqueId($uniqueId);
                         $form->initialize();
@@ -409,6 +612,25 @@ class FormPlugin extends Plugin
     {
         $twig = $this->grav['twig']->twig;
         $twig->addExtension(new TwigExtension());
+        // Cap field: the form's own endpoint segment and its signed render stamp.
+        $twig->addFunction(new TwigFunction('cap_scope', function ($formName) {
+            return \Grav\Plugin\Form\Captcha\CapGuard::scopeSegment((string)$formName);
+        }));
+        // Version suffix for the Cap widget files, so browsers fetch a new widget after an update
+        // instead of running a cached one the server no longer matches.
+        $twig->addFunction(new TwigFunction('cap_asset_version', function () {
+            static $version = null;
+            if ($version === null) {
+                $widget = trim((string)@file_get_contents(__DIR__ . '/assets/captcha/cap/VERSION'));
+                $plugin = (string)$this->getBlueprint()->get('version');
+                $version = rawurlencode(trim($widget . '-' . $plugin, '-'));
+            }
+            return $version;
+        }));
+        $twig->addFunction(new TwigFunction('cap_stamp', function ($formName) {
+            return \Grav\Plugin\Form\Captcha\CapGuard::stamp((string)$formName);
+        }));
+
         $twig->addFunction(new TwigFunction('captcha_template_exists', function ($template) use ($twig) {
             return $twig->getLoader()->exists($template);
         }));
@@ -491,12 +713,13 @@ class FormPlugin extends Plugin
         switch ($action) {
             case 'basic-captcha':
             case 'turnstile':
+            case 'cap':
             case 'captcha':
                 // Convert boolean params to array if needed
                 $captcha_params = is_array($params) ? $params : [];
 
                 // Use the captcha manager to validate
-                $validated = CaptchaManager::validateCaptcha($form, $captcha_params);
+                $validated = CaptchaManager::validateCaptcha($form, $captcha_params, $action);
                 if (!$validated) {
                     $event->stopPropagation();
                 }
@@ -505,7 +728,7 @@ class FormPlugin extends Plugin
             case 'timestamp':
                 $label = $params['label'] ?? 'Timestamp';
                 $format = $params['format'] ?? 'Y-m-d H:i:s';
-                $blueprint = $form->value()->blueprints();
+                $blueprint = $form->getBlueprint();
                 $blueprint->set('form/fields/timestamp',
                     ['name' => 'timestamp', 'label' => $label, 'type' => 'hidden']);
                 $now = new DateTime('now');
@@ -515,7 +738,7 @@ class FormPlugin extends Plugin
                 break;
             case 'ip':
                 $label = $params['label'] ?? 'User IP';
-                $blueprint = $form->value()->blueprints();
+                $blueprint = $form->getBlueprint();
                 $blueprint->set('form/fields/ip', ['name' => 'ip', 'label' => $label, 'type' => 'hidden']);
                 $form->setFields($blueprint->fields());
                 $form->setData('ip', Uri::ip());
@@ -534,13 +757,22 @@ class FormPlugin extends Plugin
                 break;
             case 'redirect':
                 $this->grav['session']->setFlashObject('form', $form);
-                $url = ((string) $params);
+                $template = ((string) $params);
                 $vars = array(
                     'form' => $form
                 );
                 /** @var Twig $twig */
                 $twig = $this->grav['twig'];
-                $url = $twig->processString($url, $vars);
+                $url = $twig->processString($template, $vars);
+
+                // The redirect target is authored by the site, but the values it interpolates are
+                // submitted by the visitor. Only honor an off-site jump where the site asked for one:
+                // the authored template was already external, or the rendered URL still points here.
+                // Anything else means the off-site part arrived in form data.
+                if (Uri::isExternal($url) && !Uri::isExternal($template) && !$this->isSameHost($url)) {
+                    $this->grav['log']->warning(sprintf('plugin.form: blocked off-site redirect to "%s" coming from form data (redirect: "%s")', $url, $template));
+                    $url = $this->getCurrentPageRoute();
+                }
 
                 $message = $form->message;
                 if ($message) {
@@ -561,7 +793,7 @@ class FormPlugin extends Plugin
                 if (!$route || $route[0] !== '/') {
                     /** @var Uri $uri */
                     $uri = $this->grav['uri'];
-                    $route = rtrim($uri->route(), '/').'/'.($route ?: '');
+                    $route = rtrim((string) $uri->route(), '/').'/'.($route ?: '');
                 }
 
                 /** @var Twig $twig */
@@ -582,7 +814,7 @@ class FormPlugin extends Plugin
             case 'remember':
                 foreach ($params as $remember_field) {
                     $field_cookie = 'forms-'.$form['name'].'-'.$remember_field;
-                    setcookie($field_cookie, $form->value($remember_field), time() + 60 * 60 * 24 * 60);
+                    setcookie($field_cookie, (string) $form->value($remember_field), time() + 60 * 60 * 24 * 60);
                 }
                 break;
             case 'upload':
@@ -595,10 +827,15 @@ class FormPlugin extends Plugin
                 $format = $params['dateformat'] ?? 'Ymd-His-u';
                 $raw_format = (bool) ($params['dateraw'] ?? false);
                 $postfix = $params['filepostfix'] ?? '';
-                $ext = !empty($params['extension']) ? '.'.trim($params['extension'], '.') : '.txt';
+                $ext = !empty($params['extension']) ? '.'.trim((string) $params['extension'], '.') : '.txt';
                 $filename = $params['filename'] ?? '';
                 $folder = !empty($params['folder']) ? $params['folder'] : $form->getName();
                 $operation = $params['operation'] ?? 'create';
+
+                // Reject path traversal in the folder parameter (folder is never run through checkFilename).
+                if (str_contains($folder, '..') || str_contains($folder, "\0")) {
+                    throw new RuntimeException(sprintf('Form save: Invalid folder path: %s', $folder));
+                }
 
                 if (!$filename) {
                     if ($operation === 'add') {
@@ -622,10 +859,35 @@ class FormPlugin extends Plugin
                 // Process with Twig
                 $filename = $twig->processString($filename, $vars);
 
+                // Re-validate the rendered filename: checkFilename() above ran on the raw template, but Twig may
+                // expand submitted form values into traversal sequences or dangerous extensions.
+                if (!Utils::checkFilename($filename)) {
+                    throw new RuntimeException(sprintf('Form save: Invalid rendered filename: %s', $filename));
+                }
+
                 $locator = $this->grav['locator'];
                 $path = $locator->findResource('user-data://', true);
                 $dir = $path.DS.$folder;
                 $fullFileName = $dir.DS.$filename;
+
+                // Final containment check: the resolved target must stay within user-data://. The target dir may
+                // not exist yet on first save, so resolve the nearest existing ancestor instead of $dir itself.
+                // Separators are normalized to '/' throughout: the locator emits '/'-style paths while DS and
+                // realpath() use '\' on Windows, so $dir is mixed-separator. realpath() on a mixed-separator path
+                // is unreliable on Windows, and a mismatched separator would break the prefix compare (#637).
+                $normalize = static function ($p) {
+                    return is_string($p) ? str_replace('\\', '/', $p) : $p;
+                };
+                $dataRoot = $normalize(realpath($path));
+                $ancestor = $normalize($dir);
+                while ($ancestor && !file_exists($ancestor) && dirname($ancestor) !== $ancestor) {
+                    $ancestor = dirname($ancestor);
+                }
+                $realAncestor = $ancestor ? $normalize(realpath($ancestor)) : false;
+                if ($dataRoot === false || $realAncestor === false
+                    || ($realAncestor !== $dataRoot && !str_starts_with($realAncestor, $dataRoot.'/'))) {
+                    throw new RuntimeException('Form save: Resolved path escapes the data directory.');
+                }
 
                 if (!empty($params['raw']) || !empty($params['template'])) {
                     // Save data as it comes from the form.
@@ -663,7 +925,7 @@ class FormPlugin extends Plugin
                 $form->copyFiles();
 
                 if ($operation === 'create') {
-                    $body = $twig->processString($params['body'] ?? '{% include "forms/data.txt.twig" %}', $vars);
+                    $body = $twig->processString($params['body'] ?? '{% include "forms/data.save.txt.twig" %}', $vars);
                     $file->save($body);
                 } elseif ($operation === 'add') {
                     if (!empty($params['body'])) {
@@ -680,7 +942,7 @@ class FormPlugin extends Plugin
                         file_put_contents($fullFileName, $body, FILE_APPEND | LOCK_EX);
                     } else {
                         // serialize YAML out to file for easier parsing as data sets
-                        $vars = $vars['form']->value()->toArray();
+                        $vars = $vars['form']->value();
 
                         foreach ($form->fields as $field) {
                             if (!empty($field['process']['ignore'])) {
@@ -751,6 +1013,15 @@ class FormPlugin extends Plugin
             $form->messages = $event['messages'];
         }
 
+        // Refresh prevention records the form's unique id before validation runs (see shouldProcessForm).
+        // A failed submission must not consume that id, otherwise the user can't correct the mistake
+        // (e.g. a mistyped captcha) and resubmit the same form. Release it here so the corrected
+        // resubmission is allowed; a successful submission keeps the id recorded and still blocks refreshes.
+        $uniqueId = $form->getUniqueId();
+        if ($uniqueId && ($this->grav['session']->unique_form_id ?? null) === $uniqueId) {
+            $this->grav['session']->unique_form_id = null;
+        }
+
         /** @var Uri $uri */
         $uri = $this->grav['uri'];
         $route = $uri->route();
@@ -803,6 +1074,8 @@ class FormPlugin extends Plugin
 
         $lang = $this->grav['language']->getLanguage();
         $name = $form->getName();
+        // PHP 8.5 deprecates null as an array offset; it has always meant '' here.
+        $route = $route ?? '';
 
         if (!isset($this->forms[$lang][$route][$name])) {
             $form['_page_routable'] = true;
@@ -906,6 +1179,20 @@ class FormPlugin extends Plugin
             [$route, $name, $form] = $first;
 
             $page = $pages->find($route);
+
+            // The form lives on a different page than the one being requested.
+            // Page access rules are only ever evaluated against the requested
+            // page, so without this check an anonymous visitor could POST to any
+            // public route with `__form-name__` set to a form that lives behind a
+            // login wall and run its process actions (GHSA-33m4-m988-5fvh).
+            if (null === $page || !$this->isPageAccessible($page)) {
+                $this->grav['debugger']->addMessage(sprintf(
+                    'Form %s was found on page %s, but that page is not accessible to the current user',
+                    $name, $route
+                ), 'warning');
+
+                return null;
+            }
         }
 
         // Form can be saved as an array or an object. If it's an array, we need to create object from it.
@@ -969,6 +1256,15 @@ class FormPlugin extends Plugin
                 'input@' => false
             ],
             'file' => [
+                'array' => true,
+                'media_field' => true,
+                'validate' => [
+                    'type' => 'ignore'
+                ]
+            ],
+            // the FilePond uploader stores the same value as `file`; without these defaults its value is
+            // filtered as text, which turns the uploaded file list into an empty string
+            'filepond' => [
                 'array' => true,
                 'media_field' => true,
                 'validate' => [
@@ -1040,11 +1336,72 @@ class FormPlugin extends Plugin
     }
 
     /**
+     * Check if a URL points back at this site.
+     *
+     * Both the requested host and the host of the configured base URL count as our own, as the
+     * two differ when `system.custom_base_url` is set or the site runs behind a reverse proxy.
+     *
+     * @param  string $url
+     * @return bool
+     */
+    protected function isSameHost(string $url): bool
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+        if (!is_string($host) || $host === '') {
+            return false;
+        }
+
+        /** @var Uri $uri */
+        $uri = $this->grav['uri'];
+
+        $own_hosts = [$uri->host(), parse_url((string) $uri->rootUrl(true), PHP_URL_HOST)];
+
+        foreach ($own_hosts as $own_host) {
+            if (is_string($own_host) && $own_host !== '' && strcasecmp($host, $own_host) === 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Return all forms matching the given name.
      *
      * @param  string  $name
      * @return array
      */
+    /**
+     * Can the current user reach the page that owns a form?
+     *
+     * Access rules belong to the Login plugin, so ask it rather than re-reading
+     * the `access:` header here: rules can be inherited from a parent when
+     * `parent_acl` is enabled, a session that has not completed its 2FA challenge
+     * must still be denied, and other plugins can veto through the same event.
+     * With no Login plugin installed there are no page access rules on the site
+     * at all, so there is nothing to enforce. (GHSA-33m4-m988-5fvh)
+     *
+     * @param  PageInterface  $page
+     * @return bool
+     */
+    protected function isPageAccessible(PageInterface $page): bool
+    {
+        if (!$page->published()) {
+            return false;
+        }
+
+        $login = $this->grav['login'] ?? null;
+        if (null === $login || !method_exists($login, 'isUserAuthorizedForPage')) {
+            return true;
+        }
+
+        return $login->isUserAuthorizedForPage(
+            $this->grav['user'],
+            $page,
+            new Data((array) $this->grav['config']->get('plugins.login'))
+        );
+    }
+
     protected function findFormByName(string $name): array
     {
         $list = [];
@@ -1076,6 +1433,11 @@ class FormPlugin extends Plugin
         if ($status && $form = $this->form()) {
             // Make sure form is something we recognize.
             if (!$form instanceof Form) {
+                return false;
+            }
+
+            // A disabled form is read-only: it renders without a nonce or buttons and is never processed.
+            if (!$form->isEnabled()) {
                 return false;
             }
 
@@ -1231,6 +1593,7 @@ class FormPlugin extends Plugin
         }
 
         $cache->save($cache_id, $this->forms);
+        $this->forms_cache_id = $cache_id;
         if ($this->config()['debug']) {
             $this->grav['log']->debug(sprintf(">>>> Saved cached forms: %s\n%s", $this->getFormCacheId(),
                 $this->arrayToString($this->forms)));
@@ -1292,6 +1655,75 @@ class FormPlugin extends Plugin
             $code = $captcha->getCaptchaCode();
             $image = $captcha->createCaptchaImage($code);
             $captcha->renderCaptchaImage($image);
+            exit;
+        }
+    }
+
+    /**
+     * Serve the cap.js-compatible challenge/redeem endpoints used by the
+     * Cap captcha provider. Handled here (before Grav's page pipeline) so
+     * they don't require a dedicated route page.
+     */
+    protected function processCapRoutes(Uri $uri): void
+    {
+        // Cap provider depends on trilbymedia/cap-php which requires PHP 8.1+
+        if (PHP_VERSION_ID < 80100) {
+            return;
+        }
+
+        // /forms-cap/{challenge|redeem} is the shared endpoint; /forms-cap/<form>/{challenge|redeem}
+        // is a form's own, and the token it hands out only works on that form.
+        if (!preg_match('#^/forms-cap/(?:([A-Za-z0-9_-]+)/)?(challenge|redeem)$#', $uri->path(), $m)) {
+            return;
+        }
+        $scope = '';
+        if ($m[1] !== '') {
+            $scope = \Grav\Plugin\Form\Captcha\CapGuard::scopeFromSegment($m[1]);
+            if ($scope === null) {
+                return;
+            }
+        }
+        $action = $m[2];
+
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            http_response_code(405);
+            header('Allow: POST');
+            exit;
+        }
+
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+
+        try {
+            if ($action === 'challenge') {
+                echo json_encode(\Grav\Plugin\Form\Captcha\CapProvider::createChallenge(), JSON_UNESCAPED_SLASHES);
+                exit;
+            }
+
+            // Redeem: the widget's JSON body goes through as sent (it carries the browser checks' results).
+            $raw = (string)file_get_contents('php://input', false, null, 0, 524289);
+            if (strlen($raw) > 524288) {
+                http_response_code(413);
+                echo json_encode(['success' => false, 'message' => 'Request body too large']);
+                exit;
+            }
+            $body = json_decode($raw, true);
+            if (!is_array($body)) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'message' => 'Invalid body']);
+                exit;
+            }
+            $result = \Grav\Plugin\Form\Captcha\CapProvider::redeemChallenge($body, $scope);
+            if (isset($result['status'])) {
+                http_response_code((int)$result['status']);
+                unset($result['status']);
+            }
+            echo json_encode($result, JSON_UNESCAPED_SLASHES);
+            exit;
+        } catch (\Throwable $e) {
+            $this->grav['log']->error('Cap endpoint error: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => 'Server error']);
             exit;
         }
     }

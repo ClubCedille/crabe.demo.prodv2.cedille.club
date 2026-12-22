@@ -29,6 +29,17 @@ use function is_string;
 class MediaController extends AbstractController
 {
     /**
+     * Media is shared across languages: on a translated page the media tasks change the base object, see
+     * {@see AbstractController::baseObject()}.
+     *
+     * @return FlexObjectInterface|null
+     */
+    public function getObject(): ?FlexObjectInterface
+    {
+        return $this->baseObject(parent::getObject());
+    }
+
+    /**
      * @return ResponseInterface
      */
     public function taskMediaUpload(): ResponseInterface
@@ -47,7 +58,7 @@ class MediaController extends AbstractController
         // Get updated object from Form Flash.
         $flash = $this->getFormFlash($object);
         if ($flash->exists()) {
-            $object = $flash->getObject() ?? $object;
+            $object = $this->baseObject($flash->getObject()) ?? $object;
             $object->update([], $flash->getFilesByFields());
         }
 
@@ -155,7 +166,7 @@ class MediaController extends AbstractController
             // Get updated object from Form Flash.
             $flash = $this->getFormFlash($object);
             if ($flash->exists()) {
-                $object = $flash->getObject() ?? $object;
+                $object = $this->baseObject($flash->getObject()) ?? $object;
                 $object->update([], $flash->getFilesByFields());
             }
 
@@ -238,7 +249,7 @@ class MediaController extends AbstractController
             // Get updated object from Form Flash.
             $flash = $this->getFormFlash($object);
             if ($flash->exists()) {
-                $object = $flash->getObject() ?? $object;
+                $object = $this->baseObject($flash->getObject()) ?? $object;
                 $object->update([], $flash->getFilesByFields());
             }
 
@@ -461,7 +472,7 @@ class MediaController extends AbstractController
         // Get updated object from Form Flash.
         $flash = $this->getFormFlash($object);
         if ($flash->exists()) {
-            $object = $flash->getObject() ?? $object;
+            $object = $this->baseObject($flash->getObject()) ?? $object;
             $object->update([], $flash->getFilesByFields());
         }
 
@@ -474,7 +485,7 @@ class MediaController extends AbstractController
          */
         foreach ($media->all() as $name => $medium) {
             $media_list[$name] = [
-                'url' => $medium->display($medium->get('extension') === 'svg' ? 'source' : 'thumbnail')->cropZoom(400, 300)->url(),
+                'url' => ($thumb = $medium->display($medium->get('extension') === 'svg' ? 'source' : 'thumbnail')) ? $thumb->cropZoom(400, 300)->url() : '',
                 'size' => $medium->get('size'),
                 'metadata' => $medium->metadata() ?: [],
                 'original' => $medium->higherQualityAlternative()->get('filename')
@@ -508,7 +519,7 @@ class MediaController extends AbstractController
         // Get updated object from Form Flash.
         $flash = $this->getFormFlash($object);
         if ($flash->exists()) {
-            $object = $flash->getObject() ?? $object;
+            $object = $this->baseObject($flash->getObject()) ?? $object;
             $object->update([], $flash->getFilesByFields());
         }
 

@@ -1,7 +1,18 @@
 actions:
-  admin.flex-objects:
-    type: crudl
-    label: Flex Objects
+  # Section for the `flex.<type>` groups generated from blueprints without `config.admin`.
+  flex:
+    type: access
+    label: Flex Directories
+
+  # Generic grants for every collection without permissions of its own or with a generated `flex.<type>` group.
+  # A collection's own rule wins when it is set, so an explicit deny there stays a deny.
+  admin.flex-object:
+    type: crudpl
+    label: Flex Objects (collections without their own permissions)
+
+  api.flex-object:
+    type: crudpl
+    label: Flex Objects API (collections without their own permissions)
 
 types:
   crudpl:

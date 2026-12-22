@@ -1,6 +1,6 @@
 core:
   grav:
-    version: 1.7.53.12
-    schema: 1.7.53_2026-11-24_0
+    version: 2.2.48
+    schema: 2.2.46_2026-12-16_0
     history:
       - { version: 1.7.53.12, date: '2026-12-22 18:20:40' }

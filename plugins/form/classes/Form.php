@@ -22,9 +22,11 @@ use Grav\Framework\Form\FormFlashFile;
 use Grav\Framework\Form\Interfaces\FormInterface;
 use Grav\Framework\Form\Traits\FormTrait;
 use Grav\Framework\Route\Route;
+use Grav\Plugin\Form\Captcha\CaptchaManager;
 use RocketTheme\Toolbox\ArrayTraits\NestedArrayAccessWithGetters;
 use RocketTheme\Toolbox\Event\Event;
 use RocketTheme\Toolbox\ResourceLocator\UniformResourceLocator;
+use LengthException;
 use RuntimeException;
 use stdClass;
 use function is_array;
@@ -58,12 +60,16 @@ class Form implements FormInterface, ArrayAccess
     }
     use FormTrait {
         FormTrait::reset as private traitReset;
+        FormTrait::setUniqueId as private traitSetUniqueId;
         FormTrait::doSerialize as private doTraitSerialize;
         FormTrait::doUnserialize as private doTraitUnserialize;
     }
 
     /** @var int */
     public const BYTES_TO_MB = 1048576;
+
+    /** The one folder of cache/ and tmp/ that form uploads may go in, as cache://form-uploads or tmp://form-uploads. */
+    public const SCRATCH_UPLOAD_FOLDER = 'form-uploads';
 
     /** @var string */
     public $message;
@@ -240,12 +246,16 @@ class Form implements FormInterface, ArrayAccess
                 if ($file) {
                     $imagePath = $original->getTmpFile();
                     $thumbPath = $file->getTmpFile();
+                    // Filenames may contain '#' or '?' which would otherwise be
+                    // treated as URL fragment/query delimiters by the browser.
+                    $imageRel = str_replace(['#', '?'], ['%23', '%3F'], Folder::getRelativePath($imagePath));
+                    $thumbRel = str_replace(['#', '?'], ['%23', '%3F'], Folder::getRelativePath($thumbPath));
                     $list[$basename] = [
                         'name' => $file->getClientFilename(),
                         'type' => $file->getClientMediaType(),
                         'size' => $file->getSize(),
-                        'image_url' => $url->rootUrl() . '/' . Folder::getRelativePath($imagePath) . '?' . filemtime($imagePath),
-                        'thumb_url' => $url->rootUrl() . '/' . Folder::getRelativePath($thumbPath) . '?' . filemtime($thumbPath),
+                        'image_url' => $url->rootUrl() . '/' . $imageRel . '?' . filemtime($imagePath),
+                        'thumb_url' => $url->rootUrl() . '/' . $thumbRel . '?' . filemtime($thumbPath),
                         'cropData' => $original->getMetaData()['crop'] ?? []
                     ];
                 }
@@ -280,6 +290,23 @@ class Form implements FormInterface, ArrayAccess
     }
 
     /**
+     * A posted `__unique_form_id__` (or the remembered-state URL parameter) ends up in the form flash
+     * folder path, and PHP 8.6 filesystem functions throw a ValueError on a NUL byte, so a unique id
+     * with one is ignored and the form keeps its current id.
+     *
+     * @param string $uniqueId
+     * @return void
+     */
+    public function setUniqueId(string $uniqueId): void
+    {
+        if (strpos($uniqueId, "\0") !== false) {
+            return;
+        }
+
+        $this->traitSetUniqueId($uniqueId);
+    }
+
+    /**
      * @param string $name
      * @param mixed|null $default
      * @param string|null $separator
@@ -296,7 +323,7 @@ class Form implements FormInterface, ArrayAccess
             case 'action':
             case 'data':
             case 'files':
-            case 'errors';
+            case 'errors':
             case 'fields':
             case 'blueprint':
             case 'page':
@@ -462,7 +489,12 @@ class Form implements FormInterface, ArrayAccess
     public function value($name = null, $fallback = false)
     {
         if (!$name) {
-            return $this->data;
+            // Return the values as a plain array rather than the Data object.
+            // Twig resolves `form.value.<field>` as native array access, which
+            // the content sandbox does not gate — a Data object would trip the
+            // sandbox on the sub-key (regression #4207) and, more broadly, this
+            // is the safer "get all values" contract to hand a template.
+            return $this->data ? $this->data->toArray() : [];
         }
 
         if (isset($this->data[$name])) {
@@ -563,7 +595,8 @@ class Form implements FormInterface, ArrayAccess
         /** @var Config $config */
         $config = $grav['config'];
 
-        $settings = $this->getBlueprint()->schema()->getProperty($name);
+        $schemaSettings = $this->getBlueprint()->schema()->getProperty($name);
+        $isDeclared = is_array($schemaSettings) && in_array($schemaSettings['type'] ?? null, ['file', 'filepond'], true);
         $settings = (object) array_merge(
             ['destination' => $config->get('plugins.form.files.destination', 'self@'),
                 'avoid_overwriting' => $config->get('plugins.form.files.avoid_overwriting', false),
@@ -572,15 +605,30 @@ class Form implements FormInterface, ArrayAccess
                 'limit' => $config->get('plugins.form.files.limit', 10),
                 'filesize' => static::getMaxFilesize(),
             ],
-            (array) $settings,
+            (array) $schemaSettings,
             ['name' => $name]
         );
+        $defaultSettings = (array) $settings;
+
         // Allow plugins to adapt settings for a given post name
         // Useful if schema retrieval is not an option, e.g. dynamically created forms
         $grav->fireEvent('onFormUploadSettings', new Event(['settings' => &$settings, 'post' => $post]));
 
+        // Only accept an upload for a file field the form declares, or one a plugin changed the settings for.
+        if (!$isDeclared && (array) $settings == $defaultSettings) {
+            return [
+                'status'  => 'error',
+                'message' => sprintf($language->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_UPLOAD', null),
+                    Utils::basename((string) ($post['filename'] ?? $name)), 'Unknown upload field')
+            ];
+        }
+
         $upload = json_decode(json_encode($this->normalizeFiles($_FILES['data'], $settings->name)), true);
-        $filename = $post['filename'] ?? $upload['file']['name'];
+        // Strip any path component from the POST-supplied filename. The admin
+        // controllers already do this; the public form path historically did
+        // not, which let an attacker collide the upload with files outside
+        // the intended destination.
+        $filename = Utils::basename((string) ($post['filename'] ?? $upload['file']['name']));
         $field = $upload['field'];
 
         // Handle errors and breaks without proceeding further
@@ -602,6 +650,21 @@ class Form implements FormInterface, ArrayAccess
                 'status'  => 'error',
                 'message' => sprintf($language->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_UPLOAD', null),
                     $filename, 'Bad filename')
+            ];
+        }
+
+        // Hard-block page-content extensions regardless of the configurable
+        // dangerous-extensions list. With destination: self@ (the default),
+        // an upload lands in the page directory, and a permissive accept
+        // policy would otherwise let an unauthenticated user overwrite the
+        // page's own .md/.yaml — turning a file upload into arbitrary
+        // page-content takeover (GHSA-w4rc-p66m-x6qq).
+        $extension = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
+        if (in_array($extension, ['md', 'yaml', 'yml', 'json', 'twig', 'ini'], true)) {
+            return [
+                'status'  => 'error',
+                'message' => sprintf($language->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_UPLOAD', null),
+                    $filename, 'File type not allowed')
             ];
         }
 
@@ -631,7 +694,7 @@ class Form implements FormInterface, ArrayAccess
                 break;
             }
 
-            $isMime = strstr($type, '/');
+            $isMime = strstr((string) $type, '/');
             $find   = str_replace(['.', '*', '+'], ['\.', '.*', '\+'], $type);
 
             if ($isMime) {
@@ -687,21 +750,68 @@ class Form implements FormInterface, ArrayAccess
             $destination = $this->getPagePathFromToken(Folder::getRelativePath(rtrim($settings->destination, '/')));
         }
 
-        // Handle conflicting name if needed
-        if ($settings->avoid_overwriting) {
-            if (file_exists($destination . '/' . $filename)) {
-                $filename = date('YmdHis') . '-' . $filename;
-            }
+        // The destination is set by whoever edits the page and the file comes from
+        // whoever submits the form, so keep it inside user/ or the form-uploads folder
+        // of cache/ or tmp/, and out of every folder Twig loads templates from.
+        if (!static::isAllowedUploadFolder((string) $destination)) {
+            $grav['log']->warning(sprintf('Form upload refused: destination "%s" is outside user/, cache://form-uploads and tmp://form-uploads, or in a folder uploads may not go', $settings->destination));
+
+            return [
+                'status'  => 'error',
+                'message' => sprintf($language->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_UPLOAD', null),
+                    $filename, 'Destination not allowed')
+            ];
         }
+
+        // Never replace a file that's already in the destination, such as the page's
+        // own media or an earlier visitor's upload: a name that's taken gets a date prefix.
+        $filename = static::freeUploadName((string) $destination, $filename);
 
         // Prepare object for later save
         $path = $destination . '/' . $filename;
         $upload['file']['name'] = $filename;
         $upload['file']['path'] = $path;
 
-        // Special Sanitization for SVG
-        if (method_exists('Grav\Common\Security', 'sanitizeSVG') && Utils::contains($mime, 'svg', false)) {
-            Security::sanitizeSVG($upload['file']['tmp_name']);
+        $tmp_name = $upload['file']['tmp_name'];
+
+        // A file under an extension Grav can't type is one the web server may send
+        // with no Content-Type at all (Apache, Caddy), and the browser then sniffs
+        // markup in it as HTML or XML and runs its script in the site's origin.
+        if ($mime === 'application/octet-stream' && !static::isSvgUpload($filename, $mime, $tmp_name)
+            && static::startsWithMarkup($tmp_name)) {
+            return [
+                'status'  => 'error',
+                'message' => sprintf($language->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_UPLOAD', null),
+                    $filename, 'File type not allowed')
+            ];
+        }
+
+        // Special Sanitization for SVG, decided from every extension of the name and
+        // not just the last: Apache serves `drawing.svg.foo` as image/svg+xml.
+        if (method_exists('Grav\Common\Security', 'sanitizeSVG') && static::isSvgUpload($filename, $mime, $tmp_name)) {
+            $sanitized = false;
+            try {
+                Security::sanitizeSVG($tmp_name);
+                $sanitized = true;
+            } catch (\Throwable $e) {
+                // The sanitizer failed. Core quarantines the file in most cases, but never rely on that.
+            }
+
+            // The sanitizer writes back whatever its parser kept, which is
+            // nothing for a file that isn't SVG markup. Refuse the upload
+            // rather than save an empty file or a file that was not sanitized.
+            clearstatcache(true, $tmp_name);
+            if (!$sanitized || !is_file($tmp_name) || filesize($tmp_name) === 0) {
+                if (is_file($tmp_name)) {
+                    @unlink($tmp_name);
+                }
+
+                // json_response
+                return [
+                    'status' => 'error',
+                    'message' => sprintf($language->translate('PLUGIN_FORM.INVALID_SVG', null, true), $filename)
+                ];
+            }
         }
 
         // We need to store the file into flash object or it will not be available upon save later on.
@@ -726,7 +836,18 @@ class Form implements FormInterface, ArrayAccess
             ];
         }
 
-        $flash->save();
+        try {
+            $flash->save();
+        } catch (RuntimeException $e) {
+            // The form state is over the size or depth limit of the flash storage.
+            $flash->removeFile($filename, $field);
+
+            // json_response
+            return [
+                'status' => 'error',
+                'message' => $language->translate('PLUGIN_FORM.FORM_STATE_TOO_LARGE', null, true)
+            ];
+        }
 
         // json_response
         $json_response = [
@@ -911,35 +1032,20 @@ class Form implements FormInterface, ArrayAccess
         try {
             $grav->fireEvent('onFormPrepareValidation', new Event(['form' => $this]));
 
+            $this->ignoreHiddenConditionalFields();
+
             $this->data->validate();
             $this->data->filter();
 
-            // Add special handling for file/filepond fields
-            foreach ($this->fields as $field) {
-                // Don't restrict to just type=file, but also other file based as long as they have filesize && accept
-                if (isset($field['filesize']) && isset($field['accept']) &&
-                    isset($field['validate']['required']) &&
-                    $field['validate']['required']) {
-
-                    // Get field name
-                    $fieldName = $field['name'];
+            // Required upload fields: the files live in the form flash, not in the
+            // posted data, so check them there. Fields inside steps, columns,
+            // fieldsets and tabs count too.
+            foreach ($this->requiredUploadFields($this->fields) as $field) {
+                $flashObject = $this->getFlash();
+                if (!$flashObject->exists() || empty($flashObject->getFilesByField($field['name']))) {
                     $fieldLabel = $field['label'] ?? $field['name'];
-
-                    // Check if files exist in the session for this field
-                    $flashObject = $this->getFlash();
-                    if ($flashObject->exists()) {
-                        $filesInField = $flashObject->getFilesByField($fieldName);
-
-                        // If no files found, add validation error
-                        if (empty($filesInField)) {
-                            $this->setError("$fieldLabel " . $grav['language']->translate("PLUGIN_FORM.FIELD_REQUIRED"));
-                            throw new ValidationException();
-                        }
-                    } else {
-                        // No flash object with files found
-                        $this->setError("$fieldLabel " . $grav['language']->translate("PLUGIN_FORM.FIELD_REQUIRED"));
-                        throw new ValidationException();
-                    }
+                    $this->setError("$fieldLabel " . $grav['language']->translate("PLUGIN_FORM.FIELD_REQUIRED"));
+                    throw new ValidationException();
                 }
             }
 
@@ -947,7 +1053,7 @@ class Form implements FormInterface, ArrayAccess
         } catch (ValidationException | RuntimeException $e) {
             $this->status = 'error';
             $this->message = $this->message ?? $e->getMessage();
-            $this->messages = array_merge($this->messages, $e->getMessages());
+            $this->messages = array_merge($this->messages, $e instanceof ValidationException ? $e->getMessages() : []);
             $event = new Event(['form' => $this, 'message' => $this->message, 'messages' => $this->messages]);
             $grav->fireEvent('onFormValidationError', $event);
             if ($event->isPropagationStopped()) {
@@ -959,21 +1065,45 @@ class Form implements FormInterface, ArrayAccess
         $process = $this->items['process'] ?? [];
         $legacyUploads = !isset($process['upload']) || $process['upload'] !== true;
 
+        // Uploaded files are only saved to their destination once the captcha has passed,
+        // so a submission the captcha refuses can't leave files behind. They are saved
+        // just before the first action that isn't a captcha check, which is still before
+        // anything (save, email, a plugin's action) that needs them.
+        $copyPending = $legacyUploads;
+        $stopped = false;
         if ($legacyUploads) {
             $this->legacyUploads();
-            $this->copyFiles();
         }
 
         if (is_array($process)) {
+            // A captcha field only puts the captcha on the page; the `captcha` process
+            // action is what checks it. A form that has the field but leaves the action
+            // out would let every submission through, so check it anyway, first.
+            if (!CaptchaManager::hasProcessAction($process) && CaptchaManager::findCaptchaField($this) !== null) {
+                $grav['log']->warning("Form '{$this->name}' has a captcha field but no `captcha: true` process action; checking the captcha anyway. Add it as the first process action.");
+                $process = ['captcha' => true] + $process;
+            }
+
             foreach ($process as $action => $data) {
                 if (is_numeric($action)) {
-                    $action = key($data);
-                    $data = $data[$action];
+                    // `- captcha` (a bare action name) is the same as `- captcha: true`
+                    if (is_string($data)) {
+                        $action = $data;
+                        $data = true;
+                    } else {
+                        $action = key($data);
+                        $data = $data[$action];
+                    }
                 }
 
                 // do not execute action, if deactivated
                 if (false === $data) {
                     continue;
+                }
+
+                if ($copyPending && !in_array($action, CaptchaManager::PROCESS_ACTIONS, true)) {
+                    $this->copyFiles();
+                    $copyPending = false;
                 }
 
                 $event = new Event(['form' => $this, 'action' => $action, 'params' => $data]);
@@ -984,9 +1114,14 @@ class Form implements FormInterface, ArrayAccess
                     $redirect_code = $event['redirect_code'];
                 }
                 if ($event->isPropagationStopped()) {
+                    $stopped = true;
                     break;
                 }
             }
+        }
+
+        if ($copyPending && !$stopped) {
+            $this->copyFiles();
         }
 
         $this->getFlash()->delete();
@@ -1056,8 +1191,29 @@ class Form implements FormInterface, ArrayAccess
                 $filesystem = Filesystem::getInstance();
                 $folder = $filesystem->dirname($destination);
 
-                if (!is_dir($folder) && !@mkdir($folder, 0777, true) && !is_dir($folder)) {
+                // Some streams can't be written through, user:// among them, so save
+                // to the real folder the stream points to.
+                /** @var UniformResourceLocator $locator */
+                $locator = Grav::instance()['locator'];
+                if ($locator->isStream($folder)) {
+                    $resolved = (string) $locator->findResource($folder, true, true);
+                    if ($resolved !== '') {
+                        $destination = $resolved . '/' . $filesystem->basename($destination);
+                        $folder = $resolved;
+                    }
+                }
+
+                if (!static::isAllowedUploadFolder($folder)
+                    || (!is_dir($folder) && !@mkdir($folder, 0777, true) && !is_dir($folder))) {
                     $grav = Grav::instance();
+                    throw new RuntimeException(sprintf($grav['language']->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_MOVE', null, true), '"' . $upload->getClientFilename() . '"', $destination));
+                }
+
+                // The name was free when the file was uploaded, but another submission
+                // may have saved a file under it since. Don't replace that file.
+                if (file_exists($destination)) {
+                    $grav = Grav::instance();
+                    $grav['log']->warning(sprintf('Form upload not saved: %s already exists', $destination));
                     throw new RuntimeException(sprintf($grav['language']->translate('PLUGIN_FORM.FILEUPLOAD_UNABLE_TO_MOVE', null, true), '"' . $upload->getClientFilename() . '"', $destination));
                 }
 
@@ -1071,6 +1227,119 @@ class Form implements FormInterface, ArrayAccess
         }
 
         $flash->clearFiles();
+    }
+
+    /**
+     * The upload fields marked required, including ones nested in other fields.
+     * A field counts as an upload when it's a `file` or `filepond` field, or when
+     * it sets both `filesize` and `accept`, as custom upload fields do.
+     *
+     * @param array $fields
+     * @return array
+     */
+    protected function requiredUploadFields(array $fields): array
+    {
+        $found = [];
+        foreach ($fields as $key => $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            $isUpload = in_array($field['type'] ?? null, ['file', 'filepond'], true)
+                || (isset($field['filesize']) && isset($field['accept']));
+            if ($isUpload && !empty($field['validate']['required']) && empty($field['validate']['ignore'])) {
+                $field['name'] = $field['name'] ?? $key;
+                $found[] = $field;
+            }
+            if (isset($field['fields']) && is_array($field['fields'])) {
+                array_push($found, ...$this->requiredUploadFields($field['fields']));
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * The fields of a `conditional` field are only rendered when its `condition` is true. Evaluate the
+     * same condition against the submitted values, the way the template does, and mark the fields of
+     * every conditional that comes out false as `validate.ignore`. They are then neither validated nor
+     * kept: a required field the visitor was never shown can't block the form, and a value posted for
+     * it by hand never reaches the process actions.
+     *
+     * @return void
+     */
+    protected function ignoreHiddenConditionalFields(): void
+    {
+        $fields = $this->items['fields'] ?? null;
+        if (!is_array($fields) || !$this->ignoreFalseConditionals($fields)) {
+            return;
+        }
+
+        $data = $this->data->toArray();
+        $this->items['fields'] = $fields;
+        $this->blueprint = null;
+        $this->setAllData($data);
+    }
+
+    /**
+     * @param array $fields
+     * @return bool True if any field was marked to be ignored.
+     */
+    protected function ignoreFalseConditionals(array &$fields): bool
+    {
+        $changed = false;
+        foreach ($fields as &$field) {
+            if (!is_array($field) || empty($field['fields']) || !is_array($field['fields'])) {
+                continue;
+            }
+
+            if (($field['type'] ?? null) === 'conditional' && isset($field['condition'])
+                && !$this->evaluateCondition((string) $field['condition'])) {
+                Blueprint::addPropertyRecursive($field, 'validate', ['ignore' => true]);
+                $changed = true;
+
+                continue;
+            }
+
+            $changed = $this->ignoreFalseConditionals($field['fields']) || $changed;
+        }
+        unset($field);
+
+        return $changed;
+    }
+
+    /**
+     * Same evaluation as templates/forms/fields/conditional/conditional.html.twig: the sandboxed
+     * `evaluate()`, with `'true'` and `'false'` read as booleans. A condition that fails to render
+     * counts as true, so its fields keep being validated as before.
+     *
+     * @param string $condition
+     * @return bool
+     */
+    protected function evaluateCondition(string $condition): bool
+    {
+        $grav = Grav::instance();
+        $vars = ['form' => $this];
+        // Twig only gets `page` when the page renders, and the template's condition can use it.
+        if (isset($grav['page'])) {
+            $vars['page'] = $grav['page'];
+        }
+
+        try {
+            $value = $grav['twig']->processString('{{ ' . $condition . ' }}', $vars);
+        } catch (\Throwable $e) {
+            $grav['log']->warning(sprintf("Form '%s': conditional field condition failed: %s", $this->name, $e->getMessage()));
+
+            return true;
+        }
+
+        if ($value === 'true') {
+            return true;
+        }
+        if ($value === 'false') {
+            return false;
+        }
+
+        return (bool) $value;
     }
 
     /**
@@ -1228,6 +1497,230 @@ class Form implements FormInterface, ArrayAccess
     }
 
     /**
+     * Is this upload an SVG, by any extension of its name or by its last extension's type?
+     *
+     * @param string $filename Name the file is stored under
+     * @param string $mime Type of the last extension
+     * @param string $file Path to the uploaded file
+     * @return bool
+     */
+    protected static function isSvgUpload(string $filename, string $mime, string $file): bool
+    {
+        if (Utils::contains($mime, 'svg', false)) {
+            return true;
+        }
+        if (method_exists(Security::class, 'isSvgFile')) {
+            return Security::isSvgFile($filename, $file);
+        }
+
+        // Grav 1.7 core has no Security::isSvgFile(); this is the same rule.
+        $extensions = array_map('mb_strtolower', array_slice(explode('.', Utils::basename($filename)), 1));
+        if (!in_array('svg', $extensions, true)) {
+            return false;
+        }
+        $head = ltrim(static::readHead($file), "\xEF\xBB\xBF\xFE\xFF\0 \t\r\n");
+
+        return $head === '' || $head[0] === '<';
+    }
+
+    /**
+     * Does the file start with markup (`<`), once a byte order mark and whitespace are skipped?
+     *
+     * @param string $file
+     * @return bool
+     */
+    protected static function startsWithMarkup(string $file): bool
+    {
+        $head = ltrim(static::readHead($file), "\xEF\xBB\xBF\xFE\xFF\0 \t\r\n\f");
+
+        return $head !== '' && $head[0] === '<';
+    }
+
+    /**
+     * Can a form upload be stored in this folder? Only inside user/, or inside the
+     * form-uploads folder of cache/ or tmp/, and never in a folder Twig loads templates
+     * from (every file there is template code, whatever its extension, and a theme
+     * template can include it by name), nor in the configuration, environment, account,
+     * theme, plugin or blueprint folders. The rest of cache/ and tmp/ is where Grav and
+     * plugins keep compiled code, cached objects, locks and saved state under names
+     * that can be worked out in advance, so uploads never go there.
+     *
+     * @param string $folder A path relative to the Grav root, an absolute path or a stream.
+     * @return bool
+     */
+    public static function isAllowedUploadFolder(string $folder): bool
+    {
+        $grav = Grav::instance();
+
+        /** @var UniformResourceLocator $locator */
+        $locator = $grav['locator'];
+
+        try {
+            if ($locator->isStream($folder)) {
+                $folder = (string) $locator->findResource($folder, true, true);
+            }
+            $user = (string) $locator->findResource('user://', true);
+            $scratch = array_values(array_filter([
+                (string) $locator->findResource('cache://', true, true),
+                (string) $locator->findResource('tmp://', true, true),
+            ]));
+
+            $twig = $grav['twig'];
+            $twig->init();
+            $templates = (array) $twig->twig_paths;
+            $loader = $twig->loader();
+            foreach ($loader->getNamespaces() as $namespace) {
+                $templates = array_merge($templates, $loader->getPaths($namespace));
+            }
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        return static::uploadFolderAllowed($folder, $user, $templates, $scratch);
+    }
+
+    /**
+     * A name for an upload that no file in the folder has yet: the name itself when
+     * it's free, otherwise the name with a date prefix, plus a counter if that's taken too.
+     *
+     * @param string $folder
+     * @param string $filename
+     * @param string|null $prefix Defaults to the current date and time (YmdHis).
+     * @return string
+     */
+    public static function freeUploadName(string $folder, string $filename, ?string $prefix = null): string
+    {
+        $folder = rtrim($folder, '/');
+        if (!file_exists($folder . '/' . $filename)) {
+            return $filename;
+        }
+
+        $prefix = $prefix ?? date('YmdHis');
+        $candidate = $prefix . '-' . $filename;
+        for ($i = 2; file_exists($folder . '/' . $candidate); $i++) {
+            $candidate = $prefix . '-' . $i . '-' . $filename;
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * The check behind {@see isAllowedUploadFolder()}, on paths given to it.
+     *
+     * @param string $folder
+     * @param string $userRoot
+     * @param array $templatePaths
+     * @param array $scratchRoots The cache and tmp folders.
+     * @return bool
+     */
+    public static function uploadFolderAllowed(string $folder, string $userRoot, array $templatePaths, array $scratchRoots = []): bool
+    {
+        $folder = static::normalizeFolder($folder);
+        if ($folder === '' || static::inTemplateFolder($folder, $templatePaths)) {
+            return false;
+        }
+
+        foreach ($scratchRoots as $root) {
+            $root = is_string($root) ? static::normalizeFolder($root) : '';
+            if ($root === '' || !str_starts_with($folder, $root . '/')) {
+                continue;
+            }
+
+            // Only the folder kept for form uploads: everything else in cache/ and tmp/
+            // belongs to Grav and plugins, which read their files back by name.
+            return (bool) preg_match('#^' . preg_quote(static::SCRATCH_UPLOAD_FOLDER, '#') . '(?:/|$)#', substr($folder, strlen($root) + 1));
+        }
+
+        $userRoot = static::normalizeFolder($userRoot);
+        if ($userRoot === '' || !str_starts_with($folder, $userRoot . '/')) {
+            return false;
+        }
+
+        $relative = substr($folder, strlen($userRoot) + 1);
+
+        // Folders Grav reads configuration, environments and accounts from.
+        if (preg_match('#^(?:config|env|accounts)(?:/|$)#', $relative)) {
+            return false;
+        }
+
+        // Folders Grav loads code, templates and blueprints from: every theme and plugin, enabled or not.
+        if (preg_match('#^(?:themes|plugins|blueprints)(?:/|$)#', $relative)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Is a normalized folder one of the Twig template folders, or inside one?
+     *
+     * @param string $folder
+     * @param array $templatePaths
+     * @return bool
+     */
+    protected static function inTemplateFolder(string $folder, array $templatePaths): bool
+    {
+        foreach ($templatePaths as $path) {
+            $path = is_string($path) ? static::normalizeFolder($path) : '';
+            if ($path !== '' && ($folder === $path || str_starts_with($folder, $path . '/'))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Absolute, lower-cased path of a folder that may not exist yet: a relative path
+     * is taken from the Grav root, `.` and `..` are resolved, and the deepest part
+     * that exists goes through realpath(), so a symlink is matched by where it leads.
+     *
+     * @param string $path
+     * @return string
+     */
+    protected static function normalizeFolder(string $path): string
+    {
+        $path = str_replace('\\', '/', trim($path));
+        if ($path === '') {
+            return '';
+        }
+        if (!preg_match('#^(?:[a-z]:)?/#i', $path)) {
+            $path = (defined('GRAV_ROOT') ? GRAV_ROOT : getcwd()) . '/' . $path;
+        }
+        preg_match('#^(?:[a-z]:)?/#i', $path, $match);
+        $prefix = $match[0];
+
+        $parts = [];
+        foreach (explode('/', substr($path, strlen($prefix))) as $part) {
+            if ($part === '' || $part === '.') {
+                continue;
+            }
+            if ($part === '..') {
+                array_pop($parts);
+                continue;
+            }
+            $parts[] = $part;
+        }
+
+        $missing = [];
+        while (($real = realpath($prefix . implode('/', $parts))) === false && $parts) {
+            array_unshift($missing, array_pop($parts));
+        }
+        $base = $real !== false ? str_replace('\\', '/', $real) : $prefix;
+
+        return strtolower(rtrim(rtrim($base, '/') . '/' . implode('/', $missing), '/'));
+    }
+
+    /**
+     * @param string $file
+     * @return string
+     */
+    private static function readHead(string $file): string
+    {
+        return is_file($file) ? (string)file_get_contents($file, false, null, 0, 1024) : '';
+    }
+
+    /**
      * Get the configured max file size in bytes
      *
      * @param bool $mbytes return size in MB
@@ -1281,7 +1774,15 @@ class Form implements FormInterface, ArrayAccess
 
         $this->values = new Data($post);
 
-        $json_response = $callable($post);
+        try {
+            $json_response = $callable($post);
+        } catch (LengthException $e) {
+            http_response_code(400);
+            $json_response = [
+                'status' => 'error',
+                'message' => $grav['language']->translate('PLUGIN_FORM.FORM_STATE_TOO_LARGE', null, true)
+            ];
+        }
 
         // Return JSON
         header('Content-Type: application/json');
@@ -1300,7 +1801,23 @@ class Form implements FormInterface, ArrayAccess
     {
         $flash = $this->getFlash();
         $flash->removeFile($filename, $field);
-        $flash->save();
+        $this->saveFlash($flash);
+    }
+
+    /**
+     * Save the flash object. Form state over the size or depth limit of the flash storage is refused with a
+     * LengthException, which sendJsonResponse() answers as a Bad Request.
+     *
+     * @param FormFlash $flash
+     * @return void
+     */
+    protected function saveFlash(FormFlash $flash): void
+    {
+        try {
+            $flash->save();
+        } catch (RuntimeException $e) {
+            throw new LengthException('Form state is too large or nested too deep', 400, $e);
+        }
     }
 
     /**
@@ -1324,7 +1841,7 @@ class Form implements FormInterface, ArrayAccess
         $this->data->merge($data);
 
         $flash->setData($this->data->toArray());
-        $flash->save();
+        $this->saveFlash($flash);
     }
 
     /**

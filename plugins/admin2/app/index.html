@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- `lang` and `dir` are set on hydration from the user's i18n preference;
+     see the $effect in src/routes/+layout.svelte. -->
+<html data-theme="grav">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="icon" href="data:," />
+		<!-- All fonts are self-hosted; no external requests. Google Sans (default) is
+		     declared in layout.css; alternate families are bundled via @fontsource-variable
+		     imports in +layout.svelte. See getgrav/grav-plugin-admin2#97. -->
+		<script>
+			// Recover when a boot chunk fails to load (admin2#181): a host's proxy
+			// rate-limits the burst and answers one file with a 503 or 429. Safari
+			// then keeps that failure and replays it on every normal reload without
+			// asking the server again, so first re-fetch each failed file with
+			// `cache: 'reload'` to replace the stored failure, then reload. Only
+			// before the app has mounted (+layout.svelte sets __GRAV_BOOTED__), so
+			// it never reloads under someone's work, and at most twice per tab. With
+			// no sessionStorage there is no counter, so it never reloads at all.
+			(function () {
+				var KEY = 'grav-admin2-boot-retry';
+				var failed = [];
+				var timer = 0;
+				function note(url) {
+					if (typeof url !== 'string' || url.indexOf('/_app/immutable/') === -1) return;
+					if (failed.indexOf(url) === -1) failed.push(url);
+					clearTimeout(timer);
+					timer = setTimeout(recover, 300);
+				}
+				function refetch(url, tries) {
+					return fetch(url, { cache: 'reload', credentials: 'same-origin' })
+						.then(function (res) { if (!res.ok) throw res.status; })
+						.catch(function () {
+							if (tries <= 1) return;
+							return new Promise(function (r) { setTimeout(r, 1000); }).then(function () {
+								return refetch(url, tries - 1);
+							});
+						});
+				}
+				function recover() {
+					var urls = failed.splice(0);
+					Promise.all(urls.map(function (u) { return refetch(u, 3); })).then(function () {
+						if (window.__GRAV_BOOTED__) return;
+						try {
+							var n = Number(sessionStorage.getItem(KEY)) || 0;
+							if (n >= 2) return;
+							sessionStorage.setItem(KEY, String(n + 1));
+						} catch (e) {
+							return;
+						}
+						location.reload();
+					});
+				}
+				// modulepreload links and module scripts: `error` does not bubble.
+				document.addEventListener('error', function (e) {
+					var t = e.target;
+					if (t && (t.tagName === 'LINK' || t.tagName === 'SCRIPT')) note(t.href || t.src);
+				}, true);
+				// Vite's preload helper; Safari's message carries no URL, the link does.
+				window.addEventListener('vite:preloadError', function (e) {
+					var m = String(e.payload && e.payload.message).match(/https?:\/\/\S+/);
+					if (m) note(m[0]);
+				});
+			})();
+		</script>
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/entry/start.BjjZxuBB.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CZ3WlwTd.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DPGig1MO.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/XKyaHtl9.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/B9hIlasB.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/entry/app._HzVQFqp.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DclECHGd.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/nodes/0.i2YwN8L-.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CmFGrEmy.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DqB-W4oo.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DBJTh5DU.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/Ba4rfncC.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/S5GUs7Fz.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CCbCFAc8.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CaNJqJ5j.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/atHRXD3r.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/ClONIynR.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/XS8H-wKt.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/BbqEgFlq.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/9P-yfuFF.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/GMWBSUfH.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/Db4GsmXM.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/B9X1YrwD.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/B7frVodh.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DYfRwNQi.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DlSKBHIg.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DeQWyG2h.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CVw9R73O.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DL-6x2ow.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/B3asAQUE.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DKbanwQg.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/1v8ZYsEr.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/cL-SMO0X.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/C6019u1Q.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/eX8YP8gq.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/ezPbfh_d.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DOVLjM5j.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/wrG3Hn5D.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CoU6bKX3.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/B-aVhGrC.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/D1Edmc09.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DFMJOQ4z.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/BQ9Efc4o.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/2LqIU8uF.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/DSMzS_UW.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CkokuMFL.js" rel="modulepreload">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/chunks/CyvcqZvZ.js" rel="modulepreload">
+		
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/assets/0.W3m9RVgJ.css" rel="stylesheet">
+		<link href="/__GRAV_ADMIN2_BASE__/_app/immutable/assets/LoginCaptcha.B_II8ZKo.css" rel="stylesheet">
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">
+			<script>
+				{
+					__sveltekit_462sm7 = {
+						base: "/__GRAV_ADMIN2_BASE__",
+						assets: "/__GRAV_ADMIN2_BASE__"
+					};
+
+					const element = document.currentScript.parentElement;
+
+					Promise.all([
+						import("/__GRAV_ADMIN2_BASE__/_app/immutable/entry/start.BjjZxuBB.js"),
+						import("/__GRAV_ADMIN2_BASE__/_app/immutable/entry/app._HzVQFqp.js")
+					]).then(([kit, app]) => {
+						kit.start(app, element);
+					});
+				}
+			</script>
+		</div>
+	</body>
+</html>

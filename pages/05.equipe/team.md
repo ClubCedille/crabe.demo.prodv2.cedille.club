@@ -13,24 +13,24 @@ team:
     default_pic: crabe-logo.jpg
     current:
         -
-            name: 'Louis-David Gauthier'
+            name: 'Elias Barmani'
             role: Capitaine
-            thumbnail: louis-david-gauthier.jpg
+            thumbnail: elias-barmani.jpg
         -
             name: 'Mathieu Dufour'
             role: Co-capitaine
             thumbnail: mathieu-dufour.jpg
         -
-            name: 'Elias Barmani'
-            role: Trésorier
-            thumbnail: elias-barmani.jpg
+            name: 'Louis-David Gauthier'
+            role: "Chef d'atelier"
+            thumbnail: louis-david-gauthier.jpg
         -
             name: 'Benjamin Mah'
-            role: 'Chef d''activités et de projets'
+            role: "Chef d'activités et de projets"
             thumbnail: benjamin-mah.png
         -
             name: 'Nicolas Bellerive-Blais'
-            role: 'Chef d''atelier'
+            role: "Chef d'atelier"
             thumbnail: nicolas-bellerive-blais.jpg
         -
             name: 'Gabrielle Beaudin'
@@ -123,7 +123,7 @@ team:
             thumbnail: martin-ortega.jpg
         -
             name: 'Odile Gauthier-Plamondon'
-            role: 'Pôle d''activités et communication'
+            role: "Pôle d'activités et communication"
             thumbnail: odile-gauthier-plamondon.jpg
         -
             name: 'Léonie Groulx'
@@ -155,7 +155,7 @@ team:
             role: Mécanicien
         -
             name: 'Christiana Dumitrascu'
-            role: 'Pôle d''activités et communication'
+            role: "Pôle d'activités et communication"
         -
             name: 'Naomi Catwell'
             role: 'Projets mécaniques'
@@ -181,7 +181,7 @@ team:
             name: 'Paul Sade'
             role: 'Electronique et programmation'
         -
-            name: 'Jonathan Lécuyer L''Espérance'
+            name: "Jonathan Lécuyer L'Espérance"
             role: 'Responsable informatique'
             thumbnail: jonathan-lecuyer-lesperance.jpg
         -
@@ -198,28 +198,28 @@ team:
             thumbnail: camille-champagne.jpg
         -
             name: 'Simon Lesage'
-            role: 'Responsable de l''atelier'
+            role: "Responsable de l'atelier"
             thumbnail: simon-lesage.jpg
         -
             name: 'Andrew Leong'
-            role: 'Membre du conseil d''administration'
+            role: "Membre du conseil d'administration"
             thumbnail: andrew-leongr.jpg
         -
             name: 'Julien Bercier'
-            role: 'Membre du conseil d''administration'
+            role: "Membre du conseil d'administration"
             thumbnail: julien-bercier.jpg
         -
             name: 'Simon Tassé'
-            role: 'Membre du conseil d''administration'
+            role: "Membre du conseil d'administration"
         -
             name: 'Sam Archik'
-            role: 'Membre du conseil d''administration'
+            role: "Membre du conseil d'administration"
         -
             name: 'Nicolas Lamarre'
-            role: 'Membre du conseil d''administration'
+            role: "Membre du conseil d'administration"
         -
             name: 'Antoine Sifoni'
-            role: 'Membre du conseil d''administration'
+            role: "Membre du conseil d'administration"
         -
             name: 'Marc-André Beauchamp'
             role: 'Fondateur du club'

@@ -17,7 +17,6 @@ http_x_forwarded:
 languages:
   supported:
     - fr
-    - en
   default_lang: fr
   include_default_lang: true
   include_default_lang_file_extension: true

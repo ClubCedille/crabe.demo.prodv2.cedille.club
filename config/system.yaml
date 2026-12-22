@@ -17,9 +17,7 @@ http_x_forwarded:
   client_ip: false
   cf_connecting_ip: false
 languages:
-  supported:
-    - fr
-    - en
+  supported: null
   default_lang: null
   include_default_lang: true
   include_default_lang_file_extension: true

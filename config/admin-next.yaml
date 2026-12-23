@@ -1,0 +1,44 @@
+ui:
+  branding:
+    mode: custom
+    text: Grav
+    logoLight: logo-light-6f18a4a08f.png
+    logoDark: logo-dark-503f1a0ab2.png
+    logoHeight: 0
+    title: 'Console Admin'
+    subtitle: 'Bonjour ! Connectez-vous pour gérer le site.'
+    showPoweredBy: false
+    showCredit: false
+    favicon: ''
+  defaults:
+    colorMode: ''
+    accentHue: 160
+    accentSaturation: 84
+    darkShade: graphite
+    fontFamily: google-sans
+    fontSize: normal
+    helpMode: tooltip
+    editorMode: expert
+    editorKeymap: default
+    editorFont: mono
+    editorStickyToolbar: true
+    editorFixedHeight: 0
+    adminLanguage: fr-CA
+    pagesPerPage: 20
+    pagesViewMode: miller
+    usersViewMode: cards
+    groupsViewMode: cards
+    pluginsViewMode: cards
+    themesViewMode: cards
+    flexAfterSave: ''
+    sidebarLayout:
+      order: {  }
+      hidden: {  }
+      shortcuts: {  }
+    sidebarFolded: {  }
+  settings:
+    autoSaveEnabled: false
+    autoSaveToolbarUndo: true
+    autoSaveBatchWindowMs: 0
+    collabEnabled: true
+    menubarLinks: {  }

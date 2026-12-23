@@ -29,10 +29,6 @@ team:
             role: "Chef d'activités et de projets"
             thumbnail: benjamin-mah.png
         -
-            name: 'Nicolas Bellerive-Blais'
-            role: "Chef d'atelier"
-            thumbnail: nicolas-bellerive-blais.jpg
-        -
             name: 'Gabrielle Beaudin'
             role: 'Liaison du BDD'
             thumbnail: gabrielle-beaudin.jpg
@@ -40,6 +36,10 @@ team:
             name: 'Rémy Martin'
             role: Communications
             thumbnail: remy-martin.jpeg
+        -
+            name: 'Nicolas Bellerive-Blais'
+            role: Mécanicien
+            thumbnail: nicolas-bellerive-blais.jpg
         -
             name: 'Alexis Papin'
             role: Mécanicien

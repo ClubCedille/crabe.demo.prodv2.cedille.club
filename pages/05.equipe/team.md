@@ -49,7 +49,7 @@ team:
             role: Mécanicien
             thumbnail: antoine-gagne.jpg
         -
-            name: 'Kevin Impasina Chan Yane'
+            name: 'Kevin Chan'
             role: 'Mécanicien junior'
             thumbnail: kevin-chan.jpg
         -
